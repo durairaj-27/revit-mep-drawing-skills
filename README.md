@@ -20,6 +20,7 @@ Revit API Python (IronPython / CPython) inside Revit.
 |---|---|
 | [plumbing-plan-views](skills/plumbing-plan-views/SKILL.md) | Sewage, Drainage, Domestic Water, Heating and combined VVS plan views plus a working view on every level, with templates, view types and browser folders |
 | [sheets-from-list](skills/sheets-from-list/SKILL.md) | Sheets from a user's list (text or Excel), one plan per sheet matched by name, legend top-right, title block and size from existing sheets |
+| [sheet-annotation](skills/sheet-annotation/) *(work in progress)* | Pipe tags `<System>-ø<OD>` once per size zone, 100–500 mm from the size change; stacked labels for parallel pipes, level shoulders, no clashes, image self-check |
 
 ## Repository layout
 
