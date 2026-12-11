@@ -5,6 +5,7 @@
 // ===== INPUTS (fill in before running) =====
 string INITIALS = "ABC";                 // ASK the user
 string LANGUAGE = "EN";                  // EN | DA | NO - ASK the user
+int SCALE = 100;                         // 1:SCALE - ASK the user, default 1:100
 string[] SKIP_LEVEL_PREFIXES = { "WORK", "REF", "TEMP" };
 string[] SKIP_LEVELS = { };              // exact level names the user wants left out
 string COMBINED_TEMPLATE = "SV_Plan_VVS";
@@ -25,7 +26,14 @@ var labels = new Dictionary<string, Dictionary<string, string>> {
 };
 if (!labels.ContainsKey(LANGUAGE.ToUpper())) return "STOP: LANGUAGE must be EN, DA or NO.";
 if (string.IsNullOrWhiteSpace(INITIALS) || INITIALS == "ABC") return "STOP: ask the user for their initials and set INITIALS.";
+if (SCALE < 1 || SCALE > 24000) return "STOP: SCALE must be the 1:N denominator, e.g. 100 for 1:100.";
 var L = labels[LANGUAGE.ToUpper()];
+int scaleLocked = 0;
+// Set scale unless the view template controls it (then the template's scale wins and we report it).
+Action<View> applyScale = v => {
+    var sp = v.get_Parameter(BuiltInParameter.VIEW_SCALE_PULLDOWN_METRIC) ?? v.get_Parameter(BuiltInParameter.VIEW_SCALE);
+    if (sp != null && !sp.IsReadOnly) v.Scale = SCALE; else scaleLocked++;
+};
 var sb = new System.Text.StringBuilder();
 
 // ---- look everything up before changing anything ----
@@ -86,6 +94,11 @@ int switchedOn = 0;
 foreach (var fid in comb.GetFilters())
     if (visible.Contains(fid.Value) && !comb.GetFilterVisibility(fid)) { comb.SetFilterVisibility(fid, true); switchedOn++; }
 if (switchedOn > 0) sb.AppendLine("SET " + COMBINED_TEMPLATE + ": " + switchedOn + " filters switched on");
+// The combined template is the skill's own: leave View Scale to each view, like the discipline templates do.
+var combScale = comb.get_Parameter(BuiltInParameter.VIEW_SCALE_PULLDOWN_METRIC);
+var combNc = comb.GetNonControlledTemplateParameterIds();
+if (combScale != null && comb.GetTemplateParameterIds().Contains(combScale.Id) && !combNc.Contains(combScale.Id))
+{ combNc.Add(combScale.Id); comb.SetNonControlledTemplateParameterIds(combNc); sb.AppendLine("SET " + COMBINED_TEMPLATE + ": View Scale left to each view"); }
 tpl["ALL"] = comb;
 vft["ALL"] = vft["53"];
 
@@ -103,14 +116,14 @@ foreach (var l in levels)
         string name = "SV_" + l.Name + "_" + L[k];
         if (exists(name, l, tpl[k])) { skipped++; skippedHere.Add(L[k]); continue; }
         var v = ViewPlan.Create(document, vft[k].Id, l.Id);
-        v.Name = name; v.ViewTemplateId = tpl[k].Id; report.Add(v); created++;
+        v.Name = name; v.ViewTemplateId = tpl[k].Id; applyScale(v); report.Add(v); created++;
     }
     string wn = "WV_" + l.Name + "_" + INITIALS.ToUpper();
     if (plans.Any(p => p.Name == wn)) { skipped++; skippedHere.Add("WV"); }
     else
     {
         var w = ViewPlan.Create(document, workVft.Id, l.Id);
-        w.Name = wn; w.ViewTemplateId = workTpl.Id; report.Add(w); created++;
+        w.Name = wn; w.ViewTemplateId = workTpl.Id; applyScale(w); report.Add(w); created++;
     }
     // a view is skipped when its name exists or the level already has a view with that discipline template
     if (skippedHere.Count > 0) sb.AppendLine("SKIP on " + l.Name + " (already exists): " + string.Join(", ", skippedHere));
@@ -118,12 +131,13 @@ foreach (var l in levels)
 document.Regenerate();
 
 // ---- verify (read back from the model) ----
-sb.AppendLine("== CREATED VIEWS: name | level | view type | template | folder / subfolder");
+sb.AppendLine("== CREATED VIEWS: name | level | scale | view type | template | folder / subfolder");
 foreach (var v in report)
 {
     var a = v.LookupParameter(FOLDER_PARAM); var b = v.LookupParameter(SUBFOLDER_PARAM);
-    sb.AppendLine("  " + v.Name + " | " + v.GenLevel.Name + " | " + document.GetElement(v.GetTypeId()).Name + " | "
+    sb.AppendLine("  " + v.Name + " | " + v.GenLevel.Name + " | 1:" + v.Scale + " | " + document.GetElement(v.GetTypeId()).Name + " | "
         + document.GetElement(v.ViewTemplateId).Name + " | " + (a != null ? a.AsString() : "-") + " / " + (b != null ? b.AsString() : "-"));
 }
-sb.AppendLine("levels=" + levels.Count + " | created=" + created + " | skipped=" + skipped);
+if (scaleLocked > 0) sb.AppendLine("NOTE " + scaleLocked + " view(s) kept their template's scale (template controls View Scale) - tell the user.");
+sb.AppendLine("levels=" + levels.Count + " | created=" + created + " | skipped=" + skipped + " | scale=1:" + SCALE);
 return sb.ToString();

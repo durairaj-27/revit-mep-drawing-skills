@@ -21,12 +21,15 @@ never sets graphics or folder values on individual views.
   `DV_Plan_*` (design views). If it doesn't, ask the user to pick the
   templates and put their names in the script's INPUTS block.
 
-## Ask the user (only these two)
+## Ask the user (only these three)
 
 1. **Initials** for the working views, e.g. `ABC` → `WV_<level>_ABC`.
    Always ask; don't derive them from the Revit username (usernames often
    contain machine or ID suffixes).
 2. **View-name language**: English (default), Danish or Norwegian.
+3. **View scale**: 1:100 (default), or e.g. 1:50 / 1:200. Applied to every
+   new view. If a view template controls View Scale, the template's scale
+   wins and the script reports how many views kept it.
 
 Do **not** ask about levels: every real building level is used (see Levels).
 
@@ -67,7 +70,7 @@ Do **not** ask about levels: every real building level is used (see Levels).
    and view types it found, the combined template, working-view template
    candidates, folder parameters, and plumbing views that already exist.
    If a discipline template is missing, ask the user which template to use.
-3. **Ask** initials and language.
+3. **Ask** initials, language and scale (default 1:100).
 4. **Plan** – fill in the INPUTS block of
    [scripts/create_views.cs](scripts/create_views.cs) and run it with
    `dryRun: true`. Show the user the plan: levels × views, template, type,
@@ -76,11 +79,12 @@ Do **not** ask about levels: every real building level is used (see Levels).
    - creates a missing `Sheet View - <nn>_<Discipline>` type by duplicating
      an existing sheet-view type;
    - creates the combined template `SV_Plan_VVS` if missing (copy of
-     `COMBINED_SOURCE`, or the 53 template), sets its folder to `VVS`, and
-     switches on every filter that is visible in the 50/52/53/56 templates;
+     `COMBINED_SOURCE`, or the 53 template), sets its folder to `VVS`,
+     switches on every filter that is visible in the 50/52/53/56 templates,
+     and leaves View Scale to each view (like the discipline templates);
    - creates the views, skipping any that already exist.
-6. **Verify** – the script prints each view with level, view type, template
-   and folder / subfolder, read back from the model. Quote the bridge's
+6. **Verify** – the script prints each view with level, scale, view type,
+   template and folder / subfolder, read back from the model. Quote the bridge's
    own change counts, not your own.
 7. **Save** – only when the user asks (Revit asks them to Allow).
 
@@ -105,9 +109,12 @@ Re-running after levels are added creates only the missing views.
 
 - `View.Duplicate()` fails on view templates – copy them with
   `ElementTransformUtils.CopyElements`.
-- Large models can push a run past the bridge's time limit (~60 s). A
-  timed-out call may still finish: check the instance status and read back
-  the result before running anything again; never blindly repeat it.
+- Large models can push a run past the bridge's time limit (~60 s); dry
+  runs that create many views are the slowest, because the preview has to
+  roll them back. A timed-out call may still finish: check the instance
+  status and read back the result before running anything again; never
+  blindly repeat it. If a full dry run keeps timing out, preview one level
+  (`SKIP_LEVELS` = all others), then apply level by level.
 - Views on levels with nothing modelled look empty – expected before
   modelling starts; don't report it as an error.
 - Template-controlled parameters are read-only on views; change them on the
