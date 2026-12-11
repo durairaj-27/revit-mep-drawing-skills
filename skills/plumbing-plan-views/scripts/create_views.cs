@@ -1,0 +1,129 @@
+// plumbing-plan-views / create_views.cs
+// MODIFIES THE MODEL. Run in "modify" mode: first with dryRun=true, then with the returned planId.
+// Body of an Execute method with `document` in scope (the bridge wraps it in one transaction); returns a string.
+
+// ===== INPUTS (fill in before running) =====
+string INITIALS = "ABC";                 // ASK the user
+string LANGUAGE = "EN";                  // EN | DA | NO - ASK the user
+string[] SKIP_LEVEL_PREFIXES = { "WORK", "REF", "TEMP" };
+string[] SKIP_LEVELS = { };              // exact level names the user wants left out
+string COMBINED_TEMPLATE = "SV_Plan_VVS";
+string COMBINED_FOLDER = "VVS";
+string COMBINED_SOURCE = "SV_Plan_Domestic water & Drainage"; // copied if COMBINED_TEMPLATE is missing; else the 53 template
+string WORK_TEMPLATE = "DV_Plan_NLU";    // design-view template for working views
+string WORK_VIEW_TYPE = "Design View - NLU";
+string FOLDER_PARAM = "ViewFolder_CW";
+string SUBFOLDER_PARAM = "ViewSubfolder_CW";
+// ===========================================
+
+string[] DISC = { "50", "52", "53", "56" };
+var english = new Dictionary<string, string> { { "50", "Sewage" }, { "52", "Drainage" }, { "53", "Domestic Water" }, { "56", "Heating" }, { "ALL", "VVS" } };
+var labels = new Dictionary<string, Dictionary<string, string>> {
+    { "EN", english },
+    { "DA", new Dictionary<string, string> { { "50", "Afløb" }, { "52", "Regnvand" }, { "53", "Brugsvand" }, { "56", "Varme" }, { "ALL", "VVS" } } },
+    { "NO", new Dictionary<string, string> { { "50", "Avløp" }, { "52", "Overvann" }, { "53", "Tappevann" }, { "56", "Varme" }, { "ALL", "VVS" } } },
+};
+if (!labels.ContainsKey(LANGUAGE.ToUpper())) return "STOP: LANGUAGE must be EN, DA or NO.";
+if (string.IsNullOrWhiteSpace(INITIALS) || INITIALS == "ABC") return "STOP: ask the user for their initials and set INITIALS.";
+var L = labels[LANGUAGE.ToUpper()];
+var sb = new System.Text.StringBuilder();
+
+// ---- look everything up before changing anything ----
+var allViews = new FilteredElementCollector(document).OfClass(typeof(View)).Cast<View>().ToList();
+var planTemplates = allViews.Where(v => v.IsTemplate && v.ViewType == ViewType.FloorPlan).ToList();
+var vfts = new FilteredElementCollector(document).OfClass(typeof(ViewFamilyType)).Cast<ViewFamilyType>()
+    .Where(t => t.ViewFamily == ViewFamily.FloorPlan).ToList();
+
+var tpl = new Dictionary<string, View>();
+var vft = new Dictionary<string, ViewFamilyType>();
+foreach (var d in DISC)
+{
+    tpl[d] = planTemplates.FirstOrDefault(v => v.Name.StartsWith("SV_" + d + "_Plan_"));
+    if (tpl[d] == null) return "STOP: no plan template starting with SV_" + d + "_Plan_ (" + english[d] + "). Ask the user which template to use.";
+    vft[d] = vfts.FirstOrDefault(t => t.Name.StartsWith("Sheet View - " + d + "_"));
+}
+var donor = DISC.Select(d => vft[d]).FirstOrDefault(t => t != null) ?? vfts.FirstOrDefault(t => t.Name.StartsWith("Sheet View"));
+if (donor == null) return "STOP: no 'Sheet View - ...' floor plan view type to copy from.";
+var workTpl = planTemplates.FirstOrDefault(v => v.Name == WORK_TEMPLATE);
+var workVft = vfts.FirstOrDefault(t => t.Name == WORK_VIEW_TYPE);
+if (workTpl == null || workVft == null) return "STOP: working-view template '" + WORK_TEMPLATE + "' or view type '" + WORK_VIEW_TYPE + "' not found. Ask the user which to use.";
+
+var levels = new List<Level>();
+foreach (var l in new FilteredElementCollector(document).OfClass(typeof(Level)).Cast<Level>().OrderBy(x => x.Elevation))
+{
+    if (SKIP_LEVEL_PREFIXES.Any(p => l.Name.StartsWith(p, StringComparison.OrdinalIgnoreCase)) || SKIP_LEVELS.Contains(l.Name))
+    { sb.AppendLine("SKIP level " + l.Name); continue; }
+    var twin = levels.FirstOrDefault(x => Math.Abs(x.Elevation - l.Elevation) < 0.003);
+    if (twin != null) sb.AppendLine("WARN level " + l.Name + " has the same elevation as " + twin.Name);
+    levels.Add(l);
+}
+if (levels.Count == 0) return "STOP: no usable levels in the host model.";
+
+// ---- missing view types ----
+foreach (var d in DISC)
+{
+    if (vft[d] != null) continue;
+    string n = "Sheet View - " + d + "_" + english[d];
+    vft[d] = donor.Duplicate(n) as ViewFamilyType;
+    sb.AppendLine("CREATED view type " + n + " (copy of " + donor.Name + ")");
+}
+
+// ---- combined template ----
+View comb = planTemplates.FirstOrDefault(v => v.Name == COMBINED_TEMPLATE);
+if (comb == null)
+{
+    var src = planTemplates.FirstOrDefault(v => v.Name == COMBINED_SOURCE) ?? tpl["53"];
+    var ids = ElementTransformUtils.CopyElements(document, new List<ElementId> { src.Id }, document, Transform.Identity, new CopyPasteOptions());
+    comb = document.GetElement(ids.First()) as View;
+    comb.Name = COMBINED_TEMPLATE;
+    sb.AppendLine("CREATED template " + COMBINED_TEMPLATE + " (copy of " + src.Name + ")");
+}
+var fp = comb.LookupParameter(FOLDER_PARAM);
+if (fp != null && !fp.IsReadOnly && fp.AsString() != COMBINED_FOLDER) { fp.Set(COMBINED_FOLDER); sb.AppendLine("SET " + COMBINED_TEMPLATE + " folder = " + COMBINED_FOLDER); }
+var visible = new HashSet<long>();
+foreach (var d in DISC) foreach (var fid in tpl[d].GetFilters()) if (tpl[d].GetFilterVisibility(fid)) visible.Add(fid.Value);
+int switchedOn = 0;
+foreach (var fid in comb.GetFilters())
+    if (visible.Contains(fid.Value) && !comb.GetFilterVisibility(fid)) { comb.SetFilterVisibility(fid, true); switchedOn++; }
+if (switchedOn > 0) sb.AppendLine("SET " + COMBINED_TEMPLATE + ": " + switchedOn + " filters switched on");
+tpl["ALL"] = comb;
+vft["ALL"] = vft["53"];
+
+// ---- views ----
+var plans = new FilteredElementCollector(document).OfClass(typeof(ViewPlan)).Cast<ViewPlan>().Where(v => !v.IsTemplate).ToList();
+Func<string, Level, View, bool> exists = (name, lvl, t) => plans.Any(p => p.Name == name
+    || (t != null && p.GenLevel != null && p.GenLevel.Id == lvl.Id && p.ViewTemplateId == t.Id));
+var report = new List<ViewPlan>();
+int created = 0, skipped = 0;
+foreach (var l in levels)
+{
+    var skippedHere = new List<string>();
+    foreach (var k in new[] { "50", "52", "53", "56", "ALL" })
+    {
+        string name = "SV_" + l.Name + "_" + L[k];
+        if (exists(name, l, tpl[k])) { skipped++; skippedHere.Add(L[k]); continue; }
+        var v = ViewPlan.Create(document, vft[k].Id, l.Id);
+        v.Name = name; v.ViewTemplateId = tpl[k].Id; report.Add(v); created++;
+    }
+    string wn = "WV_" + l.Name + "_" + INITIALS.ToUpper();
+    if (plans.Any(p => p.Name == wn)) { skipped++; skippedHere.Add("WV"); }
+    else
+    {
+        var w = ViewPlan.Create(document, workVft.Id, l.Id);
+        w.Name = wn; w.ViewTemplateId = workTpl.Id; report.Add(w); created++;
+    }
+    // a view is skipped when its name exists or the level already has a view with that discipline template
+    if (skippedHere.Count > 0) sb.AppendLine("SKIP on " + l.Name + " (already exists): " + string.Join(", ", skippedHere));
+}
+document.Regenerate();
+
+// ---- verify (read back from the model) ----
+sb.AppendLine("== CREATED VIEWS: name | level | view type | template | folder / subfolder");
+foreach (var v in report)
+{
+    var a = v.LookupParameter(FOLDER_PARAM); var b = v.LookupParameter(SUBFOLDER_PARAM);
+    sb.AppendLine("  " + v.Name + " | " + v.GenLevel.Name + " | " + document.GetElement(v.GetTypeId()).Name + " | "
+        + document.GetElement(v.ViewTemplateId).Name + " | " + (a != null ? a.AsString() : "-") + " / " + (b != null ? b.AsString() : "-"));
+}
+sb.AppendLine("levels=" + levels.Count + " | created=" + created + " | skipped=" + skipped);
+return sb.ToString();

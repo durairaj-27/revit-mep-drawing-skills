@@ -14,6 +14,12 @@ The skills drive Revit through a Revit automation bridge such as the
 **pyRevit MCP server** (`run_query` / `run_modify`) or any tool that can run
 Revit API Python (IronPython / CPython) inside Revit.
 
+## Skills
+
+| Skill | What it does |
+|---|---|
+| [plumbing-plan-views](skills/plumbing-plan-views/SKILL.md) | Sewage, Drainage, Domestic Water, Heating and combined VVS plan views plus a working view on every level, with templates, view types and browser folders |
+
 ## Repository layout
 
 ```
