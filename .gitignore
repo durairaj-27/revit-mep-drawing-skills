@@ -1,0 +1,44 @@
+# Revit / CAD files and exports (never commit project data)
+*.rvt
+*.rfa
+*.rte
+*.rft
+*.rws
+*.dwg
+*.dxf
+*.ifc
+*.nwc
+*.nwd
+*.pdf
+*.xlsx
+*.xls
+*.csv
+*backup*/
+*.0001.*
+
+# Local, project-specific config
+config.local.*
+*.local.json
+.env
+.env.*
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Agent / editor
+.claude/settings.local.json
+.vscode/
+.idea/
+
+# OS
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# Scratch output
+*.log
+result*.txt
+check*.txt

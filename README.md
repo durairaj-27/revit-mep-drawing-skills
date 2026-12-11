@@ -1,0 +1,70 @@
+# Revit MEP Drawing Skills
+
+Reusable **agent skills** for producing MEP drawings from Autodesk Revit models:
+sheets, plan views, view templates, tags, legends, title blocks, schedules and
+PDF-ready sheet sets for HVAC (ventilation, heating), plumbing and sanitary
+disciplines.
+
+Each skill follows the open [Agent Skills](https://agentskills.io) format: a
+folder with a `SKILL.md` (YAML front matter + instructions) and optional
+scripts or reference files. Any agent that understands the format can use
+them: Claude Code, Claude apps, or other SKILL.md-compatible agents.
+
+The skills drive Revit through a Revit automation bridge such as the
+**pyRevit MCP server** (`run_query` / `run_modify`) or any tool that can run
+Revit API Python (IronPython / CPython) inside Revit.
+
+## Repository layout
+
+```
+skills/
+  _template/            # copy this to start a new skill
+    SKILL.md
+  <skill-name>/
+    SKILL.md            # required: front matter + instructions
+    scripts/            # optional: Revit API Python the skill runs
+    reference/          # optional: naming rules, standards, examples
+```
+
+## Using the skills
+
+### Claude Code
+Copy (or symlink) a skill folder into one of:
+
+- `~/.claude/skills/<skill-name>/` – available in every project
+- `<project>/.claude/skills/<skill-name>/` – available in one project
+
+```powershell
+git clone https://github.com/durairaj-27/revit-mep-drawing-skills.git
+Copy-Item -Recurse revit-mep-drawing-skills\skills\<skill-name> $HOME\.claude\skills\
+```
+
+### Other agents
+Point the agent at the `skills/` folder, or paste the `SKILL.md` content into
+its instructions. Scripts are plain Revit API Python and are not tied to one
+agent.
+
+## Writing a skill
+
+1. Copy `skills/_template` to `skills/<kebab-case-name>`.
+2. Fill in `name` and `description` in the front matter. The description is
+   what an agent uses to decide when to load the skill, so say *what* it does
+   and *when* to use it.
+3. Keep `SKILL.md` focused (under ~500 lines); move long material into
+   `reference/` and link to it.
+4. Make scripts safe to re-run: dry-run first, one transaction per change,
+   no hard-coded element IDs.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the rules.
+
+## Public repository – no project data
+
+This repository is **public**. Do not commit client or project data: no
+`.rvt`/`.rfa` files, model paths, project or client names, sheet lists,
+drawing numbers, people's names or internal server paths. Skills must be
+generic; put project-specific values in parameters or a local config file
+that is git-ignored.
+
+## License
+
+[MIT](LICENSE)
