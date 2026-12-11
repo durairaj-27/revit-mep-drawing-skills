@@ -24,14 +24,29 @@ never sets graphics or folder values on individual views.
 ## Ask the user (only these three)
 
 1. **Initials** for the working views, e.g. `ABC` → `WV_<level>_ABC`.
-   Always ask; don't derive them from the Revit username (usernames often
-   contain machine or ID suffixes).
+   Always ask; don't shorten the Revit username into initials yourself
+   (usernames often contain machine or ID suffixes). It is only the
+   no-answer fallback, used as-is.
 2. **View-name language**: English (default), Danish or Norwegian.
 3. **View scale**: 1:100 (default), or e.g. 1:50 / 1:200. Applied to every
    new view. If a view template controls View Scale, the template's scale
    wins and the script reports how many views kept it.
 
 Do **not** ask about levels: every real building level is used (see Levels).
+
+### No answer within 60 seconds → use the defaults
+
+Ask all three questions in one message and show each default. If the user
+gives no answer within **60 seconds** (where the client supports a timeout),
+or answers "default", continue with:
+
+| Input | Default |
+|---|---|
+| Initials | the Revit username, used as-is – flag it in the report so the user can rename the working views |
+| Language | English |
+| Scale | 1:100 |
+
+Say in the report which values were defaults.
 
 ## What gets created
 
@@ -70,7 +85,8 @@ Do **not** ask about levels: every real building level is used (see Levels).
    and view types it found, the combined template, working-view template
    candidates, folder parameters, and plumbing views that already exist.
    If a discipline template is missing, ask the user which template to use.
-3. **Ask** initials, language and scale (default 1:100).
+3. **Ask** initials, language and scale (default 1:100); after 60 s
+   without an answer, use the defaults above.
 4. **Plan** – fill in the INPUTS block of
    [scripts/create_views.cs](scripts/create_views.cs) and run it with
    `dryRun: true`. Show the user the plan: levels × views, template, type,

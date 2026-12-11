@@ -3,7 +3,7 @@
 // Body of an Execute method with `document` in scope (the bridge wraps it in one transaction); returns a string.
 
 // ===== INPUTS (fill in before running) =====
-string INITIALS = "ABC";                 // ASK the user
+string INITIALS = "ABC";                 // ASK the user; no answer in 60 s -> the Revit username (document.Application.Username)
 string LANGUAGE = "EN";                  // EN | DA | NO - ASK the user
 int SCALE = 100;                         // 1:SCALE - ASK the user, default 1:100
 string[] SKIP_LEVEL_PREFIXES = { "WORK", "REF", "TEMP" };
