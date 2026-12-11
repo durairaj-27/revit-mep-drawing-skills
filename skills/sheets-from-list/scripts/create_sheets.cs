@@ -8,9 +8,13 @@
 var SHEETS = new List<string[]> {
     new[] { "X-101", "Heating, Level 1", "", "" },
 };
-string TITLEBLOCK = "";             // "Family : Type"; "" = the one used on most existing sheets
-string REFERENCE_SHEET = "";        // sheet number to copy title block settings (size, switches) from; "" = first existing sheet with this title block and a plan on it
-string VIEW_VP_TYPE = "";           // viewport type for plan views; "" = most used for views on existing sheets
+// Title block - ASK the user. No answer within 60 s -> leave "".
+//   "Family : Type" = exactly this type (size + switches copied from a reference sheet that uses it)
+//   "Family"        = smallest size of this family that fits the view (types named like "TB 4x2")
+//   ""              = smallest fitting size of the size-named family with most types; none -> the title block on most sheets
+string TITLEBLOCK = "";
+string REFERENCE_SHEET = "";        // only for "Family : Type": sheet to copy title block settings from; "" = automatic
+string VIEW_VP_TYPE = "";           // viewport type for plan views; "" = most used for plans on existing sheets
 string LEGEND_VP_TYPE = "";         // viewport type for legends;    "" = most used for legends on existing sheets
 double LEGEND_FROM_RIGHT_MM = 200;  // legend box left edge = title block right edge - this
 double LEGEND_FROM_TOP_MM = 2;      // legend box top edge  = title block top edge - this
@@ -40,34 +44,54 @@ var levels = new FilteredElementCollector(document).OfClass(typeof(Level)).Cast<
 var sheets = new FilteredElementCollector(document).OfClass(typeof(ViewSheet)).Cast<ViewSheet>().ToList();
 var templates = new FilteredElementCollector(document).OfClass(typeof(View)).Cast<View>().Where(v => v.IsTemplate).ToList();
 var placedViewIds = new HashSet<long>(sheets.SelectMany(s => s.GetAllPlacedViews()).Select(id => id.Value));
-
-// title block
-var tbTypes = new FilteredElementCollector(document).OfCategory(BuiltInCategory.OST_TitleBlocks).WhereElementIsElementType().Cast<FamilySymbol>().ToList();
-FamilySymbol tbType;
-if (TITLEBLOCK != "") tbType = tbTypes.FirstOrDefault(t => (t.FamilyName + " : " + t.Name) == TITLEBLOCK);
-else tbType = new FilteredElementCollector(document).OfCategory(BuiltInCategory.OST_TitleBlocks).WhereElementIsNotElementType().Cast<FamilyInstance>()
-        .GroupBy(i => i.Symbol.Id.Value).OrderByDescending(g => g.Count()).Select(g => g.First().Symbol).FirstOrDefault();
-if (tbType == null) return "STOP: title block '" + TITLEBLOCK + "' not found (or no sheets to take a default from). Ask the user.";
-
-// reference title block: its non-text instance parameters (sheet size, yes/no switches) are copied to new sheets
 Func<ViewSheet, FamilyInstance> tbOf = s => new FilteredElementCollector(document, s.Id).OfCategory(BuiltInCategory.OST_TitleBlocks).FirstElement() as FamilyInstance;
-// default: a sheet with this title block that already holds a discipline plan (template SV_<nn>_Plan_*), else any plan
-Func<ViewSheet, int> refScore = s => {
-    var t = tbOf(s); if (t == null || t.Symbol.Id != tbType.Id) return 0;
-    var placed = s.GetAllPlacedViews().Select(id => document.GetElement(id) as View).Where(v => v != null && v.ViewType == ViewType.FloorPlan).ToList();
-    if (placed.Any(v => v.ViewTemplateId != ElementId.InvalidElementId && document.GetElement(v.ViewTemplateId).Name.StartsWith("SV_") && document.GetElement(v.ViewTemplateId).Name.Contains("_Plan_"))) return 2;
-    return placed.Count > 0 ? 1 : 0;
-};
-var refSheet = REFERENCE_SHEET != ""
-    ? sheets.FirstOrDefault(s => s.SheetNumber == REFERENCE_SHEET)
-    : sheets.Where(s => refScore(s) > 0).OrderByDescending(s => refScore(s)).ThenBy(s => s.SheetNumber).FirstOrDefault();
-var refTb = refSheet != null ? tbOf(refSheet) : null;
-var refParams = new List<Parameter>();
-if (refTb != null) foreach (Parameter p in refTb.Parameters)
-    if (!p.IsReadOnly && (p.StorageType == StorageType.Integer || p.StorageType == StorageType.Double)) refParams.Add(p);
-sb.AppendLine("reference sheet for title block settings: " + (refSheet != null ? refSheet.SheetNumber + " (" + refParams.Count + " parameters)" : "none - title block defaults used"));
 
-// viewport types (default = most used on existing sheets)
+// ---- title block ----
+var tbTypes = new FilteredElementCollector(document).OfCategory(BuiltInCategory.OST_TitleBlocks).WhereElementIsElementType().Cast<FamilySymbol>().ToList();
+var rx = new System.Text.RegularExpressions.Regex(@"(\d+(?:[.,]\d+)?)\s*[xX]\s*(\d+(?:[.,]\d+)?)");
+Func<string, double> num = s => double.Parse(s.Replace(',', '.'), System.Globalization.CultureInfo.InvariantCulture);
+Func<FamilySymbol, double> sizeKey = t => { var m = rx.Match(t.Name); return m.Success ? num(m.Groups[1].Value) * num(m.Groups[2].Value) : -1; };
+FamilySymbol fixedType = null; List<FamilySymbol> sizeTypes = null;
+if (TITLEBLOCK.Contains(" : "))
+{
+    fixedType = tbTypes.FirstOrDefault(t => (t.FamilyName + " : " + t.Name) == TITLEBLOCK);
+    if (fixedType == null) return "STOP: title block type '" + TITLEBLOCK + "' not found. Ask the user.";
+}
+else
+{
+    string fam = TITLEBLOCK != "" ? TITLEBLOCK
+        : tbTypes.Where(t => sizeKey(t) > 0).GroupBy(t => t.FamilyName).OrderByDescending(g => g.Count()).ThenBy(g => g.Key.Length).Select(g => g.Key).FirstOrDefault();
+    if (fam != null) sizeTypes = tbTypes.Where(t => t.FamilyName == fam && sizeKey(t) > 0).OrderBy(sizeKey).ThenBy(t => t.Name).ToList();
+    if (sizeTypes == null || sizeTypes.Count == 0)
+    {
+        if (TITLEBLOCK != "") return "STOP: family '" + TITLEBLOCK + "' has no size-named types (like 'TB 4x2'). Ask the user for 'Family : Type'.";
+        sizeTypes = null;
+        fixedType = new FilteredElementCollector(document).OfCategory(BuiltInCategory.OST_TitleBlocks).WhereElementIsNotElementType().Cast<FamilyInstance>()
+            .GroupBy(i => i.Symbol.Id.Value).OrderByDescending(g => g.Count()).Select(g => g.First().Symbol).FirstOrDefault();
+        if (fixedType == null) return "STOP: no size-named title block family and no existing sheets. Ask the user which title block to use.";
+    }
+}
+
+// reference title block (fixed type only): its non-text instance parameters (sheet size, yes/no switches) are copied
+var refParams = new List<Parameter>();
+if (fixedType != null)
+{
+    Func<ViewSheet, int> refScore = s => {
+        var t = tbOf(s); if (t == null || t.Symbol.Id != fixedType.Id) return 0;
+        var placed = s.GetAllPlacedViews().Select(id => document.GetElement(id) as View).Where(v => v != null && v.ViewType == ViewType.FloorPlan).ToList();
+        if (placed.Any(v => v.ViewTemplateId != ElementId.InvalidElementId && document.GetElement(v.ViewTemplateId).Name.StartsWith("SV_") && document.GetElement(v.ViewTemplateId).Name.Contains("_Plan_"))) return 2;
+        return placed.Count > 0 ? 1 : 0;
+    };
+    var refSheet = REFERENCE_SHEET != "" ? sheets.FirstOrDefault(s => s.SheetNumber == REFERENCE_SHEET)
+        : sheets.Where(s => refScore(s) > 0).OrderByDescending(s => refScore(s)).ThenBy(s => s.SheetNumber).FirstOrDefault();
+    var refTb = refSheet != null ? tbOf(refSheet) : null;
+    if (refTb != null) foreach (Parameter p in refTb.Parameters)
+        if (!p.IsReadOnly && (p.StorageType == StorageType.Integer || p.StorageType == StorageType.Double)) refParams.Add(p);
+    sb.AppendLine("title block: " + fixedType.FamilyName + " : " + fixedType.Name + " | settings from: " + (refSheet != null ? refSheet.SheetNumber + " (" + refParams.Count + " parameters)" : "none - family defaults"));
+}
+else sb.AppendLine("title block: " + sizeTypes[0].FamilyName + " - smallest of " + sizeTypes.Count + " sizes that fits each view");
+
+// ---- viewport types (default = most used on existing sheets) ----
 var vps = new FilteredElementCollector(document).OfClass(typeof(Viewport)).Cast<Viewport>().ToList();
 Func<bool, string, ElementId> vpType = (forLegend, name) => {
     if (name != "") { var t = new FilteredElementCollector(document).OfClass(typeof(ElementType)).Cast<ElementType>().FirstOrDefault(x => x.FamilyName == "Viewport" && x.Name == name); return t != null ? t.Id : null; }
@@ -77,11 +101,8 @@ Func<bool, string, ElementId> vpType = (forLegend, name) => {
 };
 var viewVpType = vpType(false, VIEW_VP_TYPE);
 var legendVpType = vpType(true, LEGEND_VP_TYPE);
-sb.AppendLine("title block: " + tbType.FamilyName + " : " + tbType.Name
-    + " | view viewport: " + (viewVpType != null ? document.GetElement(viewVpType).Name : "default")
-    + " | legend viewport: " + (legendVpType != null ? document.GetElement(legendVpType).Name : "default"));
+sb.AppendLine("viewports: plan=" + (viewVpType != null ? document.GetElement(viewVpType).Name : "default") + " | legend=" + (legendVpType != null ? document.GetElement(legendVpType).Name : "default"));
 
-// discipline template for a code
 Func<string, View> discTemplate = code => code == "ALL"
     ? templates.FirstOrDefault(t => t.Name == "SV_Plan_VVS")
     : templates.FirstOrDefault(t => t.ViewType == ViewType.FloorPlan && t.Name.StartsWith("SV_" + code + "_Plan_"));
@@ -89,9 +110,9 @@ Func<string, View> discTemplate = code => code == "ALL"
 int made = 0, skipped = 0;
 foreach (var row in SHEETS)
 {
-    string num = row[0].Trim(), name = row[1].Trim(), viewName = row.Length > 2 ? row[2].Trim() : "", legendName = row.Length > 3 ? row[3].Trim() : "";
-    string tag = num + " " + name + ": ";
-    if (sheets.Any(s => s.SheetNumber == num)) { sb.AppendLine("SKIP " + tag + "sheet number already exists"); skipped++; continue; }
+    string sNum = row[0].Trim(), name = row[1].Trim(), viewName = row.Length > 2 ? row[2].Trim() : "", legendName = row.Length > 3 ? row[3].Trim() : "";
+    string tag = sNum + " " + name + ": ";
+    if (sheets.Any(s => s.SheetNumber == sNum)) { sb.AppendLine("SKIP " + tag + "sheet number already exists"); skipped++; continue; }
 
     // --- find the view ---
     View view = null; string code = null;
@@ -138,8 +159,8 @@ foreach (var row in SHEETS)
     }
 
     // --- sheet + title block ---
-    var sheet = ViewSheet.Create(document, tbType.Id);
-    sheet.SheetNumber = num; sheet.Name = name;
+    var sheet = ViewSheet.Create(document, (fixedType ?? sizeTypes[0]).Id);
+    sheet.SheetNumber = sNum; sheet.Name = name;
     document.Regenerate();
     var tb = tbOf(sheet);
     foreach (var rp in refParams)
@@ -149,27 +170,40 @@ foreach (var row in SHEETS)
         if (rp.StorageType == StorageType.Integer) np.Set(rp.AsInteger()); else np.Set(rp.AsDouble());
     }
     document.Regenerate();
-    var bb = tb.get_BoundingBox(sheet);
 
-    // --- view: centre of the drawing area ---
-    double x0 = bb.Min.X + ft(MARGIN_MM), x1 = bb.Max.X - ft(RIGHT_COLUMN_MM), y0 = bb.Min.Y + ft(MARGIN_MM), y1 = bb.Max.Y - ft(MARGIN_MM);
-    var vp = Viewport.Create(document, sheet.Id, view.Id, new XYZ((x0 + x1) / 2, (y0 + y1) / 2, 0));
+    // --- place the view, then pick the title block size (size-named family) ---
+    var vp = Viewport.Create(document, sheet.Id, view.Id, XYZ.Zero);
     if (viewVpType != null) vp.ChangeTypeId(viewVpType);
     document.Regenerate();
     var o = vp.GetBoxOutline();
-    bool fits = (o.MaximumPoint.X - o.MinimumPoint.X) <= (x1 - x0) && (o.MaximumPoint.Y - o.MinimumPoint.Y) <= (y1 - y0);
-    string res = "MADE " + tag + "sheet " + mm(bb.Max.X - bb.Min.X) + "x" + mm(bb.Max.Y - bb.Min.Y) + " | view " + view.Name
-        + " " + mm(o.MaximumPoint.X - o.MinimumPoint.X) + "x" + mm(o.MaximumPoint.Y - o.MinimumPoint.Y) + " in area " + mm(x1 - x0) + "x" + mm(y1 - y0)
-        + (fits ? "" : " (WARN: larger than the drawing area - crop the view or use a bigger title block)");
+    double vw = o.MaximumPoint.X - o.MinimumPoint.X, vh = o.MaximumPoint.Y - o.MinimumPoint.Y;
+    BoundingBoxXYZ bb = null; bool fits = false;
+    Func<BoundingBoxXYZ, bool> fitsIn = b => vw <= (b.Max.X - b.Min.X) - ft(RIGHT_COLUMN_MM) - ft(MARGIN_MM) && vh <= (b.Max.Y - b.Min.Y) - 2 * ft(MARGIN_MM);
+    if (sizeTypes != null)
+    {
+        foreach (var st in sizeTypes)
+        {
+            if (tb.Symbol.Id != st.Id) { tb.ChangeTypeId(st.Id); document.Regenerate(); }
+            bb = tb.get_BoundingBox(sheet);
+            if (fitsIn(bb)) { fits = true; break; }
+        }
+    }
+    else { bb = tb.get_BoundingBox(sheet); fits = fitsIn(bb); }
+
+    double x0 = bb.Min.X + ft(MARGIN_MM), x1 = bb.Max.X - ft(RIGHT_COLUMN_MM), y0 = bb.Min.Y + ft(MARGIN_MM), y1 = bb.Max.Y - ft(MARGIN_MM);
+    vp.SetBoxCenter(new XYZ((x0 + x1) / 2, (y0 + y1) / 2, 0));
+    string res = "MADE " + tag + tb.Symbol.FamilyName + " : " + tb.Symbol.Name + " " + mm(bb.Max.X - bb.Min.X) + "x" + mm(bb.Max.Y - bb.Min.Y)
+        + " | view " + view.Name + " " + mm(vw) + "x" + mm(vh) + " in area " + mm(x1 - x0) + "x" + mm(y1 - y0)
+        + (fits ? "" : " (WARN: larger than the drawing area" + (sizeTypes != null ? " even on the largest size" : "") + " - crop the view or pick a bigger title block)");
 
     // --- legend: top-right ---
     if (legend != null)
     {
-        var lv = Viewport.Create(document, sheet.Id, legend.Id, new XYZ(bb.Max.X - ft(LEGEND_FROM_RIGHT_MM), bb.Max.Y - ft(LEGEND_FROM_TOP_MM), 0));
+        var target = new XYZ(bb.Max.X - ft(LEGEND_FROM_RIGHT_MM), bb.Max.Y - ft(LEGEND_FROM_TOP_MM), 0);
+        var lv = Viewport.Create(document, sheet.Id, legend.Id, target);
         if (legendVpType != null) lv.ChangeTypeId(legendVpType);
         document.Regenerate();
         var lo = lv.GetBoxOutline();
-        var target = new XYZ(bb.Max.X - ft(LEGEND_FROM_RIGHT_MM), bb.Max.Y - ft(LEGEND_FROM_TOP_MM), 0);
         lv.SetBoxCenter(lv.GetBoxCenter() + (target - new XYZ(lo.MinimumPoint.X, lo.MaximumPoint.Y, 0)));
         res += " | legend " + legend.Name;
     }

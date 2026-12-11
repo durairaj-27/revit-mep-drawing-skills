@@ -98,7 +98,14 @@ Say in the report which values were defaults.
      `COMBINED_SOURCE`, or the 53 template), sets its folder to `VVS`,
      switches on every filter that is visible in the 50/52/53/56 templates,
      and leaves View Scale to each view (like the discipline templates);
-   - creates the views, skipping any that already exist.
+   - creates the views, skipping any that already exist;
+   - crops each new view to the grid extents + 2 m (fallback: extents of
+     pipes/ducts/equipment/walls), hides the crop frame and turns
+     annotation crop on – so elevation markers don't make the view too
+     wide for a sheet. Before anything is modelled there may be nothing to
+     crop to; the views are then left uncropped and reported.
+     [scripts/crop_views.cs](scripts/crop_views.cs) crops existing views
+     the same way (run it later, or before making sheets).
 6. **Verify** – the script prints each view with level, scale, view type,
    template and folder / subfolder, read back from the model. Quote the bridge's
    own change counts, not your own.

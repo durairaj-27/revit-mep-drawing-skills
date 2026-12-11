@@ -23,8 +23,8 @@ Works best after the `plumbing-plan-views` skill, whose views
 | Input | Default if no answer within 60 s (or "default") |
 |---|---|
 | **Sheet list** – number + name, optional view and legend, as text or an Excel file | **none – required. Stop and say so.** |
-| Title block (`Family : Type`) | the one on most existing sheets |
-| Reference sheet for size / title block switches | an existing sheet with that title block that holds a discipline plan |
+| Title block – `Family : Type`, or just `Family` | **size-based**: the family with most size-named types (`TB 4x2`, …), smallest size the view fits; no such family → the title block on most existing sheets |
+| Reference sheet (only for a fixed `Family : Type`) | an existing sheet with that title block that holds a discipline plan |
 
 Ask in one message and show the defaults. If no answer comes within
 **60 seconds** (where the client supports a timeout) or the user answers
@@ -67,9 +67,20 @@ Ask in one message and show the defaults. If no answer comes within
    combined view is normally a working view, not a sheet.
 
 ### Title block and layout
-- Title block type: as above. Every **non-text instance parameter** of the
-  reference sheet's title block (sheet width/height, north arrow and other
-  yes/no switches) is copied to the new sheets, so they match the project.
+- **Ask the user first.** Three forms:
+  - `Family : Type` – exactly that type. Every **non-text instance
+    parameter** of a reference sheet's title block of the same type (sheet
+    width/height, north arrow, other yes/no switches) is copied, so the new
+    sheets match the project's existing ones.
+  - `Family` – the smallest size of that family the view fits in. Types
+    must be named with a size like `TB 4x2` / `TB 4x2.5`; they are tried
+    from the smallest (w × h) up.
+  - no answer within 60 s – the same, using the family with the most
+    size-named types; if the model has none, the title block on most
+    existing sheets (with reference-sheet settings).
+- Fit = view box ≤ sheet width − `RIGHT_COLUMN_MM` − `MARGIN_MM` and
+  ≤ sheet height − 2 × `MARGIN_MM`. If even the largest size is too small,
+  the largest is used and the sheet is reported.
 - Viewport types: the type most used for plan views / legends on existing
   sheets (override with `VIEW_VP_TYPE` / `LEGEND_VP_TYPE`).
 - Plan view: centred in the drawing area = title block minus `MARGIN_MM`
@@ -99,19 +110,20 @@ Ask in one message and show the defaults. If no answer comes within
 - A new title block instance starts with the family's default size (often
   A3) – that's why the reference sheet's parameters are copied.
 - Plan views without a crop region include elevation markers and other far
-  annotation, so they can be much wider than the building. Crop the views
-  (or turn on annotation crop) before placing them.
+  annotation, so they can be much wider than the building (tested: 765 mm
+  wide uncropped, 621 mm after cropping to the grids). If a view doesn't
+  fit, run `plumbing-plan-views/scripts/crop_views.cs` on it first.
 - A plan view can be on only one sheet.
 - Revit adds a revision schedule with some title blocks – expected.
 
 ## Not covered yet
 
-- Cropping views to the building before placing them.
-- Picking the smallest title block size that fits (size-named families).
 - Several views per sheet, sections, 3D, schedules.
 
 ## Tested with
 
-- Revit 2026, masked MEP test model: 4 sheets from a list, A1 size and
-  title block switches copied from a reference sheet, legends placed
-  top-right; two wide uncropped views reported as not fitting.
+- Revit 2026, masked MEP test model: 4 sheets from a list with a fixed
+  title block (A1 size and switches copied from a reference sheet), legends
+  placed top-right; 2 sheets with the size-based default (597 mm view →
+  `TB 4x1`, 765 mm uncropped view → `TB 5x1`). Cropping to grids + 2 m
+  brought the wide views from 765 to 621 mm.

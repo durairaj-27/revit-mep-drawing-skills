@@ -15,6 +15,8 @@ string WORK_TEMPLATE = "DV_Plan_NLU";    // design-view template for working vie
 string WORK_VIEW_TYPE = "Design View - NLU";
 string FOLDER_PARAM = "ViewFolder_CW";
 string SUBFOLDER_PARAM = "ViewSubfolder_CW";
+bool CROP = true;                        // crop new views to grid extents (fallback: model element extents) + margin
+double CROP_MARGIN_MM = 2000;            // model distance around the extents
 // ===========================================
 
 string[] DISC = { "50", "52", "53", "56" };
@@ -127,6 +129,39 @@ foreach (var l in levels)
     }
     // a view is skipped when its name exists or the level already has a view with that discipline template
     if (skippedHere.Count > 0) sb.AppendLine("SKIP on " + l.Name + " (already exists): " + string.Join(", ", skippedHere));
+}
+// ---- crop new views to the building (drops elevation markers / far annotation) ----
+if (CROP && report.Count > 0)
+{
+    double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
+    Action<XYZ> grow = p => { minX = Math.Min(minX, p.X); minY = Math.Min(minY, p.Y); maxX = Math.Max(maxX, p.X); maxY = Math.Max(maxY, p.Y); };
+    string source = "grids";
+    foreach (Grid g in new FilteredElementCollector(document).OfClass(typeof(Grid))) { grow(g.Curve.GetEndPoint(0)); grow(g.Curve.GetEndPoint(1)); }
+    if (minX == double.MaxValue)
+    {
+        source = "model elements";
+        var cats = new List<BuiltInCategory> { BuiltInCategory.OST_PipeCurves, BuiltInCategory.OST_DuctCurves, BuiltInCategory.OST_MechanicalEquipment,
+            BuiltInCategory.OST_PlumbingFixtures, BuiltInCategory.OST_Walls };
+        foreach (var e in new FilteredElementCollector(document).WherePasses(new ElementMulticategoryFilter(cats)).WhereElementIsNotElementType())
+        { var b = e.get_BoundingBox(null); if (b != null) { grow(b.Min); grow(b.Max); } }
+    }
+    if (minX == double.MaxValue) sb.AppendLine("WARN no grids or model elements yet - views left uncropped; run crop_views.cs later");
+    else
+    {
+        double m = UnitUtils.ConvertToInternalUnits(CROP_MARGIN_MM, UnitTypeId.Millimeters);
+        minX -= m; minY -= m; maxX += m; maxY += m;
+        foreach (var v in report)
+        {
+            var cb = v.CropBox; var tr = cb.Transform; var inv = tr.Inverse;
+            var pts = new[] { new XYZ(minX, minY, 0), new XYZ(maxX, minY, 0), new XYZ(minX, maxY, 0), new XYZ(maxX, maxY, 0) }.Select(p => inv.OfPoint(p)).ToList();
+            v.CropBox = new BoundingBoxXYZ { Transform = tr,
+                Min = new XYZ(pts.Min(p => p.X), pts.Min(p => p.Y), cb.Min.Z), Max = new XYZ(pts.Max(p => p.X), pts.Max(p => p.Y), cb.Max.Z) };
+            v.CropBoxActive = true; v.CropBoxVisible = false;
+            var ac = v.get_Parameter(BuiltInParameter.VIEWER_ANNOTATION_CROP_ACTIVE);
+            if (ac != null && !ac.IsReadOnly) ac.Set(1);
+        }
+        sb.AppendLine("cropped " + report.Count + " new view(s) to " + source + " + " + CROP_MARGIN_MM + " mm");
+    }
 }
 document.Regenerate();
 
