@@ -13,6 +13,9 @@ var SHEETS = new List<string[]> {
 //   "Family"        = smallest size of this family that fits the view (types named like "TB 4x2")
 //   ""              = smallest fitting size of the size-named family with most types; none -> the title block on most sheets
 string TITLEBLOCK = "";
+// Sheet sizes allowed for a size-based family, tried in this order (mm). Default: A1, then A0.
+// A family without an exact size uses its smallest type that is at least that big.
+var SHEET_SIZES_MM = new List<double[]> { new double[] { 840, 594 }, new double[] { 1189, 841 } };
 string REFERENCE_SHEET = "";        // only for "Family : Type": sheet to copy title block settings from; "" = automatic
 string VIEW_VP_TYPE = "";           // viewport type for plan views; "" = most used for plans on existing sheets
 string LEGEND_VP_TYPE = "";         // viewport type for legends;    "" = most used for legends on existing sheets
@@ -109,6 +112,7 @@ Func<string, View> discTemplate = code => code == "ALL"
     : templates.FirstOrDefault(t => t.ViewType == ViewType.FloorPlan && t.Name.StartsWith("SV_" + code + "_Plan_"));
 
 int made = 0, skipped = 0;
+List<FamilySymbol> sizeOrder = null;   // allowed title block sizes, worked out on the first sheet
 foreach (var row in SHEETS)
 {
     string sNum = row[0].Trim(), name = row[1].Trim(), viewName = row.Length > 2 ? row[2].Trim() : "", legendName = row.Length > 3 ? row[3].Trim() : "";
@@ -183,7 +187,25 @@ foreach (var row in SHEETS)
         && vh + ft(LABEL_SPACE_MM) <= (b.Max.Y - b.Min.Y) - 2 * ft(MARGIN_MM);
     if (sizeTypes != null)
     {
-        foreach (var st in sizeTypes)
+        if (sizeOrder == null)
+        {   // learn the size module from the smallest type (e.g. "TB 1x1" = 210 x 297), estimate every type from its name
+            var b0 = tb.get_BoundingBox(sheet); var m0 = rx.Match(tb.Symbol.Name);
+            double U = (b0.Max.X - b0.Min.X) / num(m0.Groups[1].Value), V = (b0.Max.Y - b0.Min.Y) / num(m0.Groups[2].Value);
+            Func<FamilySymbol, double[]> est = t => { var mt = rx.Match(t.Name); return new[] { num(mt.Groups[1].Value) * U, num(mt.Groups[2].Value) * V }; };
+            sizeOrder = new List<FamilySymbol>();
+            double tol = ft(5);
+            foreach (var s in SHEET_SIZES_MM)
+            {
+                double sw = ft(s[0]), sh = ft(s[1]);
+                var exact = sizeTypes.FirstOrDefault(t => { var e = est(t); return Math.Abs(e[0] - sw) < tol && Math.Abs(e[1] - sh) < tol; });
+                var pick = exact ?? sizeTypes.Where(t => { var e = est(t); return e[0] >= sw - tol && e[1] >= sh - tol; })
+                    .OrderBy(t => est(t)[0] * est(t)[1]).FirstOrDefault();
+                if (pick != null && !sizeOrder.Contains(pick)) sizeOrder.Add(pick);
+                sb.AppendLine("size " + s[0] + "x" + s[1] + " -> " + (pick == null ? "none in family" : pick.Name + (exact != null ? "" : " (nearest larger, " + mm(est(pick)[0]) + "x" + mm(est(pick)[1]) + ")")));
+            }
+            if (sizeOrder.Count == 0) sizeOrder = sizeTypes;   // no allowed size found: smallest that fits
+        }
+        foreach (var st in sizeOrder)
         {
             if (tb.Symbol.Id != st.Id) { tb.ChangeTypeId(st.Id); document.Regenerate(); }
             bb = tb.get_BoundingBox(sheet);

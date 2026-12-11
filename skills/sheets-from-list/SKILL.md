@@ -23,7 +23,7 @@ Works best after the `plumbing-plan-views` skill, whose views
 | Input | Default if no answer within 60 s (or "default") |
 |---|---|
 | **Sheet list** – number + name, optional view and legend, as text or an Excel file | **none – required. Stop and say so.** |
-| Title block – `Family : Type`, or just `Family` | **size-based**: the family with most size-named types (`TB 4x2`, …), smallest size the view fits; no such family → the title block on most existing sheets |
+| Title block – `Family : Type`, or just `Family` | **size-based**: the family with most size-named types (`TB 4x2`, …), **A1 if the view fits, else A0** (`SHEET_SIZES_MM`); no such family → the title block on most existing sheets |
 | Reference sheet (only for a fixed `Family : Type`) | an existing sheet with that title block that holds a discipline plan |
 
 Ask in one message and show the defaults. If no answer comes within
@@ -72,9 +72,13 @@ Ask in one message and show the defaults. If no answer comes within
     parameter** of a reference sheet's title block of the same type (sheet
     width/height, north arrow, other yes/no switches) is copied, so the new
     sheets match the project's existing ones.
-  - `Family` – the smallest size of that family the view fits in. Types
-    must be named with a size like `TB 4x2` / `TB 4x2.5`; they are tried
-    from the smallest (w × h) up.
+  - `Family` – a size of that family from `SHEET_SIZES_MM`, tried in
+    order: **A1 (840 × 594), then A0 (1189 × 841)**. Types must be named
+    with a size like `TB 4x2`; the script measures the smallest type to
+    learn the module (e.g. 210 × 297) and works out each type's size from
+    its name. If the family has no exact A0, it uses the smallest type that
+    is at least A0 (e.g. `TB 6x3`, 1260 × 891) and says so. If none of the
+    listed sizes exist, the smallest type that fits is used.
   - no answer within 60 s – the same, using the family with the most
     size-named types; if the model has none, the title block on most
     existing sheets (with reference-sheet settings).
@@ -133,6 +137,7 @@ Ask in one message and show the defaults. If no answer comes within
 
 - Revit 2026, masked MEP test model: 4 sheets from a list with a fixed
   title block (A1 size and switches copied from a reference sheet), legends
-  placed top-right; 2 sheets with the size-based default (597 mm view →
-  `TB 4x1`, 765 mm uncropped view → `TB 5x1`). Cropping to grids + 2 m
+  placed top-right; with the size-based default, a 597 mm view → A1
+  (`TB 4x2`) and a 765 mm uncropped view → A0 option (`TB 6x3`); title
+  lines fitted to the text and labels inside the sheet. Cropping to grids + 2 m
   brought the wide views from 765 to 621 mm.
