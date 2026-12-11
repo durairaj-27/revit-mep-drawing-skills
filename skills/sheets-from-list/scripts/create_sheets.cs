@@ -20,6 +20,7 @@ double LEGEND_FROM_RIGHT_MM = 200;  // legend box left edge = title block right 
 double LEGEND_FROM_TOP_MM = 2;      // legend box top edge  = title block top edge - this
 double RIGHT_COLUMN_MM = 205;       // width kept free at the right for legend / schedules / title block text
 double MARGIN_MM = 10;              // margin around the drawing area
+double LABEL_SPACE_MM = 20;         // room kept under the view for its title label
 // ===========================================
 
 // discipline keywords (EN / DA / NO) -> discipline code. Longest keywords are tested first.
@@ -178,7 +179,8 @@ foreach (var row in SHEETS)
     var o = vp.GetBoxOutline();
     double vw = o.MaximumPoint.X - o.MinimumPoint.X, vh = o.MaximumPoint.Y - o.MinimumPoint.Y;
     BoundingBoxXYZ bb = null; bool fits = false;
-    Func<BoundingBoxXYZ, bool> fitsIn = b => vw <= (b.Max.X - b.Min.X) - ft(RIGHT_COLUMN_MM) - ft(MARGIN_MM) && vh <= (b.Max.Y - b.Min.Y) - 2 * ft(MARGIN_MM);
+    Func<BoundingBoxXYZ, bool> fitsIn = b => vw <= (b.Max.X - b.Min.X) - ft(RIGHT_COLUMN_MM) - ft(MARGIN_MM)
+        && vh + ft(LABEL_SPACE_MM) <= (b.Max.Y - b.Min.Y) - 2 * ft(MARGIN_MM);
     if (sizeTypes != null)
     {
         foreach (var st in sizeTypes)
@@ -191,7 +193,13 @@ foreach (var row in SHEETS)
     else { bb = tb.get_BoundingBox(sheet); fits = fitsIn(bb); }
 
     double x0 = bb.Min.X + ft(MARGIN_MM), x1 = bb.Max.X - ft(RIGHT_COLUMN_MM), y0 = bb.Min.Y + ft(MARGIN_MM), y1 = bb.Max.Y - ft(MARGIN_MM);
-    vp.SetBoxCenter(new XYZ((x0 + x1) / 2, (y0 + y1) / 2, 0));
+    // centre view + label space in the drawing area (the label sits under the box)
+    vp.SetBoxCenter(new XYZ((x0 + x1) / 2, (y0 + y1) / 2 + ft(LABEL_SPACE_MM) / 2, 0));
+    // title line as long as the title text: shrink it, measure the label, set it
+    vp.LabelLineLength = ft(1);
+    document.Regenerate();
+    var lab = vp.GetLabelOutline();
+    vp.LabelLineLength = lab.MaximumPoint.X - lab.MinimumPoint.X;
     string res = "MADE " + tag + tb.Symbol.FamilyName + " : " + tb.Symbol.Name + " " + mm(bb.Max.X - bb.Min.X) + "x" + mm(bb.Max.Y - bb.Min.Y)
         + " | view " + view.Name + " " + mm(vw) + "x" + mm(vh) + " in area " + mm(x1 - x0) + "x" + mm(y1 - y0)
         + (fits ? "" : " (WARN: larger than the drawing area" + (sizeTypes != null ? " even on the largest size" : "") + " - crop the view or pick a bigger title block)");

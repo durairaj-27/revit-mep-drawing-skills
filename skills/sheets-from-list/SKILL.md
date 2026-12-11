@@ -85,7 +85,12 @@ Ask in one message and show the defaults. If no answer comes within
   sheets (override with `VIEW_VP_TYPE` / `LEGEND_VP_TYPE`).
 - Plan view: centred in the drawing area = title block minus `MARGIN_MM`
   around and `RIGHT_COLUMN_MM` at the right (legend / schedules / title
-  text column).
+  text column), with `LABEL_SPACE_MM` (20) kept under it for the title.
+- View title: Revit's default position just under the box; the title line
+  is made **as long as the title text** (shrink to 1 mm, measure the
+  label, set the length) – not the full view width.
+- Measure positions from the title block's **bounding box**, not the sheet
+  origin: some title block families draw the sheet away from their origin.
 - Legend: box left edge `LEGEND_FROM_RIGHT_MM` (200) from the title block's
   right edge, top `LEGEND_FROM_TOP_MM` (2) below its top edge.
 - A sheet number that already exists is skipped, never overwritten.
@@ -113,6 +118,10 @@ Ask in one message and show the defaults. If no answer comes within
   annotation, so they can be much wider than the building (tested: 765 mm
   wide uncropped, 621 mm after cropping to the grids). If a view doesn't
   fit, run `plumbing-plan-views/scripts/crop_views.cs` on it first.
+- Cropping a view **after** it is on a sheet moves its title label (it
+  stays where it was on the sheet while the box shrinks) and leaves the
+  long title line. `crop_views.cs` handles this: it keeps the label offset,
+  re-centres the viewport and fits the title line.
 - A plan view can be on only one sheet.
 - Revit adds a revision schedule with some title blocks – expected.
 
