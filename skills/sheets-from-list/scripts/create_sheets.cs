@@ -18,7 +18,7 @@ string TITLEBLOCK = "";
 var SHEET_SIZES_MM = new List<double[]> { new double[] { 840, 594 }, new double[] { 1189, 841 } };
 string REFERENCE_SHEET = "";        // only for "Family : Type": sheet to copy title block settings from; "" = automatic
 string VIEW_VP_TYPE = "";           // viewport type for plan views; "" = most used for plans on existing sheets
-string LEGEND_VP_TYPE = "";         // viewport type for legends;    "" = most used for legends on existing sheets
+string LEGEND_VP_TYPE = "";         // viewport type for legends;    "" = a type with the title off ("No Title"); none -> most used for legends
 double LEGEND_FROM_RIGHT_MM = 200;  // legend box left edge = title block right edge - this
 double LEGEND_FROM_TOP_MM = 2;      // legend box top edge  = title block top edge - this
 double RIGHT_COLUMN_MM = 205;       // width kept free at the right for legend / schedules / title block text
@@ -105,6 +105,14 @@ Func<bool, string, ElementId> vpType = (forLegend, name) => {
 };
 var viewVpType = vpType(false, VIEW_VP_TYPE);
 var legendVpType = vpType(true, LEGEND_VP_TYPE);
+if (LEGEND_VP_TYPE == "")
+{   // legends carry no view title: use a viewport type whose title is switched off (prefer one named "No Title")
+    var noTitle = new FilteredElementCollector(document).OfClass(typeof(ElementType)).Cast<ElementType>()
+        .Where(x => x.FamilyName == "Viewport" && x.get_Parameter(BuiltInParameter.VIEWPORT_ATTR_SHOW_LABEL)?.AsInteger() == 0)
+        .OrderBy(x => x.Name.Equals("No Title", StringComparison.OrdinalIgnoreCase) ? 0 : 1).ThenBy(x => x.Name.Length).FirstOrDefault();
+    if (noTitle != null) legendVpType = noTitle.Id;
+    else sb.AppendLine("WARN no viewport type with the title off - legends use the most used legend type");
+}
 sb.AppendLine("viewports: plan=" + (viewVpType != null ? document.GetElement(viewVpType).Name : "default") + " | legend=" + (legendVpType != null ? document.GetElement(legendVpType).Name : "default"));
 
 Func<string, View> discTemplate = code => code == "ALL"

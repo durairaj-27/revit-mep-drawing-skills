@@ -87,8 +87,11 @@ Ask in one message and show the defaults. If no answer comes within
 - Fit = view box ≤ sheet width − `RIGHT_COLUMN_MM` − `MARGIN_MM` and
   ≤ sheet height − 2 × `MARGIN_MM`. If even the largest size is too small,
   the largest is used and the sheet is reported.
-- Viewport types: the type most used for plan views / legends on existing
-  sheets (override with `VIEW_VP_TYPE` / `LEGEND_VP_TYPE`).
+- Viewport types: plans get the type most used for plan views on existing
+  sheets (`VIEW_VP_TYPE`). **Legends get no view title**: a viewport type
+  with the title switched off, preferring one named `No Title`
+  (`LEGEND_VP_TYPE` overrides; if the model has none, the type most used
+  for legends, with a warning).
 - Plan view: centred in the drawing area = title block minus `MARGIN_MM`
   around and `RIGHT_COLUMN_MM` at the right (legend / schedules / title
   text column), with `LABEL_SPACE_MM` (20) kept under it for the title.
@@ -128,6 +131,11 @@ Ask in one message and show the defaults. If no answer comes within
   stays where it was on the sheet while the box shrinks) and leaves the
   long title line. `crop_views.cs` handles this: it keeps the label offset,
   re-centres the viewport and fits the title line.
+- With large linked models loaded, placing a plan on a sheet regenerates it
+  with the links: 17–45 s per sheet in testing, and upper floors went past
+  the bridge's ~55 s limit (the call is undone). Make one sheet per call,
+  or unload the links while making sheets and reload them before
+  annotation (which needs them).
 - A plan view can be on only one sheet.
 - Revit adds a revision schedule with some title blocks – expected.
 
