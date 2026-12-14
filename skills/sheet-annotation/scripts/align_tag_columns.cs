@@ -10,10 +10,18 @@
 string VIEW_NAME = "";        // plan view ("" = active view)
 double CLUSTER_MM = 1000;     // model mm: elements closer than this (chained) share columns
 double ELBOW_MM = 4;          // paper mm: elbow distance out from the outermost element of the cluster
+double[] ELBOW_EXTRA_MM = { 0, 2, 4, 6 }; // paper mm: a little further out, tried when the near spot is taken
+double SHIFT_ROWS = 2;        // the column may slide up/down by up to this many rows
+double FAR_COST = 0.5;        // cost per paper mm further out: columns stay tight against the shaft, like a hand-drawn plan
+double LINK_COST = 2;         // cost per linked wall/door the text sits on: a nudge, not a reason to move far (text over walls is normal)
+double TEXT_COST = 100;       // cost when the text lands on other text or symbols: never
 double SHOULDER_MM = 3;       // paper mm: level shoulder from elbow to text
 double ROW_MM = 4.2;          // paper mm: row pitch (text height + gap)
 double TEXT_SCALE = 1.0; double TEXT_H_MM = 3.4; double GAP_MM = 1.0; double ATTACH_DY_MM = 0.51;
 double RISER_MIN_MM = 100;    // a pipe is a riser if it is mostly vertical and at least this long
+bool AVOID_LINKS = true;   // keep tag text off linked walls, columns, doors, windows, stairs (architecture/structure links)
+BuiltInCategory[] LINK_CATEGORIES = { BuiltInCategory.OST_Walls, BuiltInCategory.OST_Columns, BuiltInCategory.OST_StructuralColumns,
+  BuiltInCategory.OST_Doors, BuiltInCategory.OST_Windows, BuiltInCategory.OST_Stairs }; // linked categories that are obstacles
 // ==================
 double ft = 304.8;
 var view = string.IsNullOrEmpty(VIEW_NAME) ? document.ActiveView as ViewPlan
@@ -80,6 +88,51 @@ Func<double[], double[], bool> cross = (p, q) => {
   double d3 = o(q[0], q[1], q[2], q[3], p[0], p[1]), d4 = o(q[0], q[1], q[2], q[3], p[2], p[3]);
   return d1 * d2 < 0 && d3 * d4 < 0; };
 
+// ---- linked models (architecture, structure) seen in this view: text must not sit on their walls, columns, doors ----
+// Walls become two face lines, other elements boxes; only what the view's cut plane cuts and the crop shows.
+// Kept in a grid of 2 m cells so big models stay fast. (Same block in tag_pipes, tag_risers_fixtures, align_tag_columns, check_link_clashes.)
+var linkNames = new List<string>(); int nLinkWalls = 0, nLinkOther = 0;
+double lcell = 2000 / ft; var lgrid = new Dictionary<long, List<double[]>>(); // seg = 4 numbers, box = 5 (last unused)
+Func<double, long> lci = x => (long)Math.Floor(x / lcell);
+Action<double[], double[]> lput = (item, r) => { for (long x = lci(r[0]); x <= lci(r[2]); x++) for (long y = lci(r[1]); y <= lci(r[3]); y++) {
+  long key = x * 1000003 + y; if (!lgrid.TryGetValue(key, out var L)) lgrid[key] = L = new List<double[]>(); L.Add(item); } };
+Func<double[], int> linkHits = r => { var hit = new HashSet<double[]>();  // how many linked walls/elements the rectangle touches
+  for (long x = lci(r[0]); x <= lci(r[2]); x++) for (long y = lci(r[1]); y <= lci(r[3]); y++)
+    if (lgrid.TryGetValue(x * 1000003 + y, out var L)) foreach (var it in L) if (!hit.Contains(it) && (it.Length == 4 ? segHit(r, it) : boxHit(r, it))) hit.Add(it);
+  return hit.Count; };
+if (AVOID_LINKS) {
+  double cutZ = double.NaN;
+  try { var vr = view.GetViewRange(); var cl = document.GetElement(vr.GetLevelId(PlanViewPlane.CutPlane)) as Level ?? view.GenLevel;
+        cutZ = cl.ProjectElevation + vr.GetOffset(PlanViewPlane.CutPlane); } catch { }
+  double[] crop = null;
+  if (view.CropBoxActive) { var cb = view.CropBox; var ct = cb.Transform;
+    var cc = new[] { cb.Min, cb.Max, new XYZ(cb.Min.X, cb.Max.Y, cb.Min.Z), new XYZ(cb.Max.X, cb.Min.Y, cb.Min.Z) }.Select(q => ct.OfPoint(q)).ToList();
+    crop = new[] { cc.Min(pu), cc.Min(pv), cc.Max(pu), cc.Max(pv) }; }
+  var lfilter = new ElementMulticategoryFilter(LINK_CATEGORIES.ToList());
+  foreach (var li in new FilteredElementCollector(document, view.Id).OfClass(typeof(RevitLinkInstance)).Cast<RevitLinkInstance>()) {
+    var ld = li.GetLinkDocument(); if (ld == null) continue; var T = li.GetTotalTransform(); linkNames.Add(ld.Title);
+    foreach (var e in new FilteredElementCollector(ld).WherePasses(lfilter).WhereElementIsNotElementType()) {
+      var bb = e.get_BoundingBox(null); if (bb == null) continue;
+      var cs = new[] { bb.Min, bb.Max, new XYZ(bb.Min.X, bb.Max.Y, bb.Min.Z), new XYZ(bb.Max.X, bb.Min.Y, bb.Max.Z) }.Select(q => T.OfPoint(q)).ToList();
+      if (!double.IsNaN(cutZ) && (cs.Min(q => q.Z) > cutZ || cs.Max(q => q.Z) < cutZ)) continue; // not cut by this plan
+      var r = new[] { cs.Min(pu), cs.Min(pv), cs.Max(pu), cs.Max(pv) };
+      if (crop != null && !boxHit(r, crop)) continue;
+      if (e is Wall w && (w.Location as LocationCurve)?.Curve is Curve wc) {
+        double hw = w.Width / 2; int key = 0; try { key = w.get_Parameter(BuiltInParameter.WALL_KEY_REF_PARAM).AsInteger(); } catch { }
+        XYZ ori = T.OfVector(w.Orientation); double off = key == 2 ? -hw : key == 3 ? hw : 0; // location line on a finish face: shift to the centre
+        var pts = wc.Tessellate().Select(q => T.OfPoint(q) + ori * off).ToList();
+        for (int i = 0; i + 1 < pts.Count; i++) {
+          var d = pts[i + 1] - pts[i]; var nn = new XYZ(-d.Y, d.X, 0); if (nn.GetLength() < 1e-9) continue; nn = nn.Normalize() * hw;
+          foreach (var o in new[] { nn, nn.Negate() }) {
+            var sg = new[] { pu(pts[i] + o), pv(pts[i] + o), pu(pts[i + 1] + o), pv(pts[i + 1] + o) };
+            lput(sg, new[] { Math.Min(sg[0], sg[2]), Math.Min(sg[1], sg[3]), Math.Max(sg[0], sg[2]), Math.Max(sg[1], sg[3]) }); } }
+        nLinkWalls++;
+      } else { lput(new[] { r[0], r[1], r[2], r[3], 0 }, r); nLinkOther++; }
+    }
+  }
+}
+string linkReport = linkNames.Count == 0 ? "linked models: none visible" : "linked models: " + string.Join(", ", linkNames.Distinct()) + " (" + nLinkWalls + " walls, " + nLinkOther + " other elements as obstacles)";
+
 // ---- clusters (chained by plan distance) ----
 int N = items.Count; var par = Enumerable.Range(0, N).ToArray();
 Func<int, int> root = x => { while (par[x] != x) x = par[x] = par[par[x]]; return x; };
@@ -90,7 +143,7 @@ for (int i = 0; i < N; i++) for (int j = i + 1; j < N; j++) {
 var clusters = Enumerable.Range(0, N).GroupBy(root).Select(gp => gp.ToList()).OrderByDescending(c => c.Count).ToList();
 
 double g = GAP_MM * k, hh = TEXT_H_MM * k / 2, step = ROW_MM * k;
-int nMoved = 0, nCols = 0, nClash = 0; var notes = new List<string>();
+int nMoved = 0, nCols = 0, nClash = 0, nOnLink = 0; var notes = new List<string>();
 foreach (var cl in clusters) {
   var us = cl.ToDictionary(i => i, i => pu(items[i].Item3)); var vs = cl.ToDictionary(i => i, i => pv(items[i].Item3));
   double uMin = us.Values.Min(), uMax = us.Values.Max(), uMid = (uMin + uMax) / 2;
@@ -105,10 +158,10 @@ foreach (var cl in clusters) {
   foreach (var sd in sides) {
     var col = sd.Item2; int n = col.Count;
     // rows top-down by the elements' height in the plan; ties: the element nearer the column first
-    double best = double.MaxValue; double[] bRect = null; List<double[]> bLead = null; int[] bOrd = null; double bEdge = 0, bElb = 0; int bS = 0; double bTop = 0;
+    double best = double.MaxValue; double[] bRect = null; List<double[]> bLead = null; int[] bOrd = null; double bEdge = 0, bElb = 0; int bS = 0; double bTop = 0; int bLink = 0;
     foreach (int s in sd.Item1 == 0 ? new[] { 1, -1 } : new[] { sd.Item1 })
-    foreach (var el in new[] { ELBOW_MM, ELBOW_MM + 3, ELBOW_MM + 6 })
-    foreach (var shift in new[] { 0.0, 0.5, -0.5, 1, -1, 1.5, -1.5, 2, -2 }) {
+    foreach (var el in ELBOW_EXTRA_MM.Select(x => ELBOW_MM + x))
+    foreach (var shift in Enumerable.Range(0, (int)(SHIFT_ROWS * 4) + 1).Select(x => (x % 2 == 0 ? 1 : -1) * Math.Ceiling(x / 2.0) * 0.5)) {
       double outer = s > 0 ? cl.Max(i => us[i]) : cl.Min(i => us[i]);
       double elb = outer + s * el * k, edge = elb + s * SHOULDER_MM * k; // edge: text side nearest the elements
       var ord = col.OrderByDescending(i => Math.Round(vs[i] / (0.2 * k))).ThenBy(i => s * us[i] * -1).ToList();
@@ -120,16 +173,18 @@ foreach (var cl in clusters) {
         if (cross(la, lb)) { ord[r] = b; ord[r + 1] = a; }
       }
       double maxHw = col.Max(i => halfW(items[i].Item1.TagText));
-      var lead = new List<double[]>(); double cost = 0;
+      var lead = new List<double[]>(); double cost = (el - ELBOW_MM) * FAR_COST;
       for (int r = 0; r < n; r++) { int i = ord[r]; double row = top - r * step;
         lead.Add(new[] { us[i], vs[i], elb, row }); lead.Add(new[] { elb, row, edge, row });
         cost += Math.Abs(row - vs[i]) / step * 0.05; } // prefer rows level with their elements
       var rect = new[] { Math.Min(edge, edge + s * 2 * maxHw) - g, top - (n - 1) * step - hh - g, Math.Max(edge, edge + s * 2 * maxHw) + g, top + hh + g };
       for (int a = 0; a < lead.Count; a++) for (int b = a + 1; b < lead.Count; b++) if (cross(lead[a], lead[b])) cost += 10;
-      cost += boxes.Count(b => boxHit(rect, b)) * 10 + segs.Count(q => segHit(rect, q)) * 3 + lead.Sum(L => segs.Count(q => cross(L, q))) * 1;
-      if (cost < best) { best = cost; bRect = rect; bLead = lead; bOrd = ord.ToArray(); bEdge = edge; bElb = elb; bS = s; bTop = top; }
+      int lh = linkHits(rect);
+      cost += boxes.Count(b => boxHit(rect, b)) * TEXT_COST + lh * LINK_COST + segs.Count(q => segHit(rect, q)) * 3 + lead.Sum(L => segs.Count(q => cross(L, q))) * 1;
+      if (cost < best) { best = cost; bRect = rect; bLead = lead; bOrd = ord.ToArray(); bEdge = edge; bElb = elb; bS = s; bTop = top; bLink = lh; }
     }
-    if (best >= 10) { nClash++; notes.Add(string.Join("/", col.Select(i => items[i].Item1.TagText)) + " (tag " + items[col[0]].Item1.Id.Value + ")"); }
+    if (bLink > 0) nOnLink++;
+    if (best >= TEXT_COST) { nClash++; notes.Add(string.Join("/", col.Select(i => items[i].Item1.TagText)) + " (tag " + items[col[0]].Item1.Id.Value + ")"); }
     for (int r = 0; r < n; r++) {
       int i = bOrd[r]; var t = items[i].Item1; var anc = items[i].Item3; double row = bTop - r * step; double hw = halfW(t.TagText);
       t.LeaderEndCondition = LeaderEndCondition.Attached;
@@ -142,6 +197,7 @@ foreach (var cl in clusters) {
 }
 var sb = new System.Text.StringBuilder();
 sb.AppendLine("View: " + view.Name + " 1:" + view.Scale);
-sb.AppendLine("tags moved: " + nMoved + " | clusters: " + clusters.Count + " (sizes " + string.Join(",", clusters.Select(c => c.Count)) + ") | columns: " + nCols + " | columns with a clash: " + nClash);
+sb.AppendLine(linkReport);
+sb.AppendLine("tags moved: " + nMoved + " | clusters: " + clusters.Count + " (sizes " + string.Join(",", clusters.Select(c => c.Count)) + ") | columns: " + nCols + " | columns with a clash: " + nClash + " | columns over linked walls/doors (allowed): " + nOnLink);
 foreach (var s in notes.Take(20)) sb.AppendLine("  check by eye: " + s);
 return sb.ToString();

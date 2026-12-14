@@ -25,6 +25,9 @@ double ATTACH_DY_MM = 0.51; // Revit attaches the leader this far ABOVE the tag 
 string[] SYSTEM_ORDER = { "VF", "VR", "BK", "BV", "BC" }; // stack rows read top-down in this order (other systems after, alphabetically)
 double[] NEAR_CHANGE_MM = { 300, 200, 400, 150, 450, 100, 500 }; // model mm from the size change (reducer) along the new size: tag positions tried in this order
 bool AVOID_PIPES = true;   // keep tag text off other pipes
+bool AVOID_LINKS = true;   // keep tag text off linked walls, columns, doors, windows, stairs (architecture/structure links)
+BuiltInCategory[] LINK_CATEGORIES = { BuiltInCategory.OST_Walls, BuiltInCategory.OST_Columns, BuiltInCategory.OST_StructuralColumns,
+  BuiltInCategory.OST_Doors, BuiltInCategory.OST_Windows, BuiltInCategory.OST_Stairs }; // linked categories that are obstacles
 int MAX_TAGS = 44;         // per call: each tag costs ~0.4 s, the bridge stops at 60 s and >50 changes need a plan. Re-run until "left: 0".
 double TIME_LIMIT_S = 35;  // per call: stop placing after this many seconds (re-run continues where it stopped)
 // ==================
@@ -148,7 +151,51 @@ Func<double[], double[], bool> segHit = (r, s) => { // Liang-Barsky: does segmen
   }
   return true;
 };
-Func<double[], bool> free = r => !boxes.Any(b => boxHit(r, b)) && (!AVOID_PIPES || !segs.Any(s => segHit(r, s)));
+// ---- linked models (architecture, structure) seen in this view: text must not sit on their walls, columns, doors ----
+// Walls become two face lines, other elements boxes; only what the view's cut plane cuts and the crop shows.
+// Kept in a grid of 2 m cells so big models stay fast. (Same block in tag_pipes, tag_risers_fixtures, align_tag_columns, check_link_clashes.)
+var linkNames = new List<string>(); int nLinkWalls = 0, nLinkOther = 0;
+double lcell = 2000 / ft; var lgrid = new Dictionary<long, List<double[]>>(); // seg = 4 numbers, box = 5 (last unused)
+Func<double, long> lci = x => (long)Math.Floor(x / lcell);
+Action<double[], double[]> lput = (item, r) => { for (long x = lci(r[0]); x <= lci(r[2]); x++) for (long y = lci(r[1]); y <= lci(r[3]); y++) {
+  long key = x * 1000003 + y; if (!lgrid.TryGetValue(key, out var L)) lgrid[key] = L = new List<double[]>(); L.Add(item); } };
+Func<double[], int> linkHits = r => { var hit = new HashSet<double[]>();  // how many linked walls/elements the rectangle touches
+  for (long x = lci(r[0]); x <= lci(r[2]); x++) for (long y = lci(r[1]); y <= lci(r[3]); y++)
+    if (lgrid.TryGetValue(x * 1000003 + y, out var L)) foreach (var it in L) if (!hit.Contains(it) && (it.Length == 4 ? segHit(r, it) : boxHit(r, it))) hit.Add(it);
+  return hit.Count; };
+if (AVOID_LINKS) {
+  double cutZ = double.NaN;
+  try { var vr = view.GetViewRange(); var cl = document.GetElement(vr.GetLevelId(PlanViewPlane.CutPlane)) as Level ?? view.GenLevel;
+        cutZ = cl.ProjectElevation + vr.GetOffset(PlanViewPlane.CutPlane); } catch { }
+  double[] crop = null;
+  if (view.CropBoxActive) { var cb = view.CropBox; var ct = cb.Transform;
+    var cc = new[] { cb.Min, cb.Max, new XYZ(cb.Min.X, cb.Max.Y, cb.Min.Z), new XYZ(cb.Max.X, cb.Min.Y, cb.Min.Z) }.Select(q => ct.OfPoint(q)).ToList();
+    crop = new[] { cc.Min(pu), cc.Min(pv), cc.Max(pu), cc.Max(pv) }; }
+  var lfilter = new ElementMulticategoryFilter(LINK_CATEGORIES.ToList());
+  foreach (var li in new FilteredElementCollector(document, view.Id).OfClass(typeof(RevitLinkInstance)).Cast<RevitLinkInstance>()) {
+    var ld = li.GetLinkDocument(); if (ld == null) continue; var T = li.GetTotalTransform(); linkNames.Add(ld.Title);
+    foreach (var e in new FilteredElementCollector(ld).WherePasses(lfilter).WhereElementIsNotElementType()) {
+      var bb = e.get_BoundingBox(null); if (bb == null) continue;
+      var cs = new[] { bb.Min, bb.Max, new XYZ(bb.Min.X, bb.Max.Y, bb.Min.Z), new XYZ(bb.Max.X, bb.Min.Y, bb.Max.Z) }.Select(q => T.OfPoint(q)).ToList();
+      if (!double.IsNaN(cutZ) && (cs.Min(q => q.Z) > cutZ || cs.Max(q => q.Z) < cutZ)) continue; // not cut by this plan
+      var r = new[] { cs.Min(pu), cs.Min(pv), cs.Max(pu), cs.Max(pv) };
+      if (crop != null && !boxHit(r, crop)) continue;
+      if (e is Wall w && (w.Location as LocationCurve)?.Curve is Curve wc) {
+        double hw = w.Width / 2; int key = 0; try { key = w.get_Parameter(BuiltInParameter.WALL_KEY_REF_PARAM).AsInteger(); } catch { }
+        XYZ ori = T.OfVector(w.Orientation); double off = key == 2 ? -hw : key == 3 ? hw : 0; // location line on a finish face: shift to the centre
+        var pts = wc.Tessellate().Select(q => T.OfPoint(q) + ori * off).ToList();
+        for (int i = 0; i + 1 < pts.Count; i++) {
+          var d = pts[i + 1] - pts[i]; var nn = new XYZ(-d.Y, d.X, 0); if (nn.GetLength() < 1e-9) continue; nn = nn.Normalize() * hw;
+          foreach (var o in new[] { nn, nn.Negate() }) {
+            var sg = new[] { pu(pts[i] + o), pv(pts[i] + o), pu(pts[i + 1] + o), pv(pts[i + 1] + o) };
+            lput(sg, new[] { Math.Min(sg[0], sg[2]), Math.Min(sg[1], sg[3]), Math.Max(sg[0], sg[2]), Math.Max(sg[1], sg[3]) }); } }
+        nLinkWalls++;
+      } else { lput(new[] { r[0], r[1], r[2], r[3], 0 }, r); nLinkOther++; }
+    }
+  }
+}
+string linkReport = linkNames.Count == 0 ? "linked models: none visible" : "linked models: " + string.Join(", ", linkNames.Distinct()) + " (" + nLinkWalls + " walls, " + nLinkOther + " other elements as obstacles)";
+Func<double[], bool> free = r => !boxes.Any(b => boxHit(r, b)) && (!AVOID_PIPES || !segs.Any(s => segHit(r, s))) && linkHits(r) == 0;
 Func<List<double[]>, bool> leadersFree = L => L.All(s => !texts.Any(b => segHit(b, s)));
 
 // --- helpers to create tags ---
@@ -383,6 +430,7 @@ if (RETRY) { // second try: every 10 % along the pipe, longer leaders, shorter h
 }
 var sb = new System.Text.StringBuilder();
 sb.AppendLine("View: " + view.Name + " 1:" + view.Scale + " | tag: " + tagType.FamilyName);
+sb.AppendLine(linkReport);
 sb.AppendLine("Size zones: " + zones.Count + " | tags now: " + nTagged + " (" + nPairs + " stacks) | already tagged: " + nDone + " | too short: " + nShort + " | no free space: " + noSpace.Count + " | left: " + nLeft + (nLeft > 0 ? " -> run again" : ""));
 foreach (var s in noSpace.Take(25)) sb.AppendLine("  no space: " + s);
 int dNear = 0, dFar = 0, dNone = 0; var farList = new List<string>(); // distance from each tag's leader point to its zone's nearest size change

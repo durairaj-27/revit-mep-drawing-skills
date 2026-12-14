@@ -46,6 +46,8 @@ Show the defaults in one message. Use them if there is no answer within
 | [scripts/tag_pipes.cs](scripts/tag_pipes.cs) | Tags horizontal pipes: one tag per size zone, near the size change, stacks for parallel pipes | adds tags |
 | [scripts/tag_risers_fixtures.cs](scripts/tag_risers_fixtures.cs) | Tags risers (vertical pipes), plumbing fixtures and mechanical equipment | adds tags |
 | [scripts/align_tag_columns.cs](scripts/align_tag_columns.cs) | Moves existing riser, fixture and equipment tags into columns per cluster | moves tags only |
+| [scripts/check_link_clashes.cs](scripts/check_link_clashes.cs) | After models are linked: lists tags whose text sits on a linked wall, column, door, window or stair; optionally deletes the clashing pipe tags (with their stack) for re-tagging | only with `DELETE_PIPE_TAGS = true` |
+| [scripts/grid_filters_for_links.cs](scripts/grid_filters_for_links.cs) | Two view filters: the linked models' grids off, the model's own grids halftone | adds 2 filters to the view template |
 | [scripts/check_tags_image.cs](scripts/check_tags_image.cs) | Exports the view to PNG for the visual check | no (export only) |
 
 ## Rules
@@ -98,6 +100,23 @@ Show the defaults in one message. Use them if there is no answer within
 - Run it after tagging, and again after adding tags to a view (e.g. meters),
   so the new tags join the columns.
 
+### Linked models (architecture, structure)
+- All placing scripts read the linked models visible in the view (`AVOID_LINKS`,
+  `LINK_CATEGORIES`). Walls count as their two face lines; columns, doors,
+  windows and stairs as boxes. Only elements the view's cut plane cuts and
+  the crop region shows count. Leaders may cross walls, as on a hand-drawn
+  plan.
+- Pipe and fixture tags keep their text off linked elements. **Columns stay
+  tight against the shaft**, as on a hand-drawn plan: in
+  `align_tag_columns.cs` a linked wall under the text is only a small cost
+  (`LINK_COST`). A column moves out at most `ELBOW_EXTRA_MM` (6 mm) and
+  `SHIFT_ROWS` (2 rows); text over a wall is accepted, but text on text
+  never is (`TEXT_COST`). Do not widen the search to dodge walls: it gives
+  long leaders and columns far from their shaft.
+- Every report starts with a "linked models:" line that names the links and
+  says how many walls and other elements were used. "none visible" means
+  there were no links, they are unloaded, or they are hidden in the view.
+
 ## Steps
 
 1. **Connect**: pick the Revit instance. Pass the model path as
@@ -123,6 +142,34 @@ Show the defaults in one message. Use them if there is no answer within
 9. **Columns**: for riser, fixture and equipment tags run
    `align_tag_columns.cs` (dry run, apply), then check the image again.
 10. **Save** only when the user asks.
+
+## Adapting tags to linked models
+
+MEP plans are often tagged before the architecture and structure models
+are linked, or the links change later. With the links loaded and visible in
+the view, adapt the tags in each view:
+
+1. **Grids**: `grid_filters_for_links.cs` hides the linked grids (duplicate
+   bubbles) and makes the model's own grids halftone. Tell the user it
+   changes the view template, so every view of that template gets it.
+2. **Find clashes**: `check_link_clashes.cs` in query mode. Report the
+   links found, then the tags whose text is on linked elements, split into
+   pipe tags and riser/fixture/equipment tags.
+3. **Screenshot before**: `check_tags_image.cs`, then crop and read the
+   tiles. The links now show in the image. Note text on walls, door swings
+   and columns that the script did not list (e.g. linked categories that
+   are not in `LINK_CATEGORIES`).
+4. **Pipe tags**: run `check_link_clashes.cs` again with
+   `DELETE_PIPE_TAGS = true` (mode modify; the user approves the delete in
+   Revit). It deletes only the clashing pipe tags and the other rows of
+   their stacks. Then run `tag_pipes.cs`: it tags those size zones again
+   clear of the links and leaves every other tag as it is.
+5. **Align**: `align_tag_columns.cs` puts the riser, fixture and
+   equipment tags back into tight columns beside their shaft. They are
+   nudged off walls where a nearby spot is free, but not pushed far away.
+   Text on text: never.
+6. **Screenshot after**: `check_tags_image.cs` again. Compare with the
+   first image and report what moved and what still needs a look.
 
 ## Calibration (once per tag family)
 
@@ -175,3 +222,10 @@ box for tags is wrong, and Revit **centres** the text on the tag head.
   - upper-floor domestic water: 18 riser, 40 fixture and 6 meter tags lined
     up in 18 columns over 9 clusters;
   - heating: 39 radiator tags, centred with straight leaders.
+- Same model with an architecture model linked (walls, doors,
+  windows, stairs, plus nested bathroom and kitchen pods; 317 walls and 94
+  other elements in the upper-floor view):
+  - 31 of 64 riser/fixture/meter tags had text on a linked element;
+  - after aligning: 18 tight columns, no text on text, 15 columns partly
+    over walls (accepted, as on a hand-drawn plan);
+  - the grid filters left one halftone bubble per grid, linked grids off.

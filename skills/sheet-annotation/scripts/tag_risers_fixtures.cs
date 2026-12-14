@@ -26,6 +26,9 @@ double SHOULDER_MM = 3;       // level shoulder from elbow to text (paper mm)
 double TEXT_SCALE = 1.0;      // text width factor (1.0 = 2.5 mm text in Arial-like fonts)
 double TEXT_H_MM = 3.4; double GAP_MM = 1.0; double ATTACH_DY_MM = 0.51;
 bool AVOID_PIPES = true; int MAX_TAGS = 200; double TIME_LIMIT_S = 35;
+bool AVOID_LINKS = true;   // keep tag text off linked walls, columns, doors, windows, stairs (architecture/structure links)
+BuiltInCategory[] LINK_CATEGORIES = { BuiltInCategory.OST_Walls, BuiltInCategory.OST_Columns, BuiltInCategory.OST_StructuralColumns,
+  BuiltInCategory.OST_Doors, BuiltInCategory.OST_Windows, BuiltInCategory.OST_Stairs }; // linked categories that are obstacles
 // ==================
 var t0 = DateTime.Now; Func<double> secs = () => (DateTime.Now - t0).TotalSeconds;
 double ft = 304.8;
@@ -100,10 +103,54 @@ Func<double[], double[], bool> cross = (p, q) => {   // proper intersection of t
   double d1 = o(p[0], p[1], p[2], p[3], q[0], q[1]), d2 = o(p[0], p[1], p[2], p[3], q[2], q[3]);
   double d3 = o(q[0], q[1], q[2], q[3], p[0], p[1]), d4 = o(q[0], q[1], q[2], q[3], p[2], p[3]);
   return d1 * d2 < 0 && d3 * d4 < 0; };
+// ---- linked models (architecture, structure) seen in this view: text must not sit on their walls, columns, doors ----
+// Walls become two face lines, other elements boxes; only what the view's cut plane cuts and the crop shows.
+// Kept in a grid of 2 m cells so big models stay fast. (Same block in tag_pipes, tag_risers_fixtures, align_tag_columns, check_link_clashes.)
+var linkNames = new List<string>(); int nLinkWalls = 0, nLinkOther = 0;
+double lcell = 2000 / ft; var lgrid = new Dictionary<long, List<double[]>>(); // seg = 4 numbers, box = 5 (last unused)
+Func<double, long> lci = x => (long)Math.Floor(x / lcell);
+Action<double[], double[]> lput = (item, r) => { for (long x = lci(r[0]); x <= lci(r[2]); x++) for (long y = lci(r[1]); y <= lci(r[3]); y++) {
+  long key = x * 1000003 + y; if (!lgrid.TryGetValue(key, out var L)) lgrid[key] = L = new List<double[]>(); L.Add(item); } };
+Func<double[], int> linkHits = r => { var hit = new HashSet<double[]>();  // how many linked walls/elements the rectangle touches
+  for (long x = lci(r[0]); x <= lci(r[2]); x++) for (long y = lci(r[1]); y <= lci(r[3]); y++)
+    if (lgrid.TryGetValue(x * 1000003 + y, out var L)) foreach (var it in L) if (!hit.Contains(it) && (it.Length == 4 ? segHit(r, it) : boxHit(r, it))) hit.Add(it);
+  return hit.Count; };
+if (AVOID_LINKS) {
+  double cutZ = double.NaN;
+  try { var vr = view.GetViewRange(); var cl = document.GetElement(vr.GetLevelId(PlanViewPlane.CutPlane)) as Level ?? view.GenLevel;
+        cutZ = cl.ProjectElevation + vr.GetOffset(PlanViewPlane.CutPlane); } catch { }
+  double[] crop = null;
+  if (view.CropBoxActive) { var cb = view.CropBox; var ct = cb.Transform;
+    var cc = new[] { cb.Min, cb.Max, new XYZ(cb.Min.X, cb.Max.Y, cb.Min.Z), new XYZ(cb.Max.X, cb.Min.Y, cb.Min.Z) }.Select(q => ct.OfPoint(q)).ToList();
+    crop = new[] { cc.Min(pu), cc.Min(pv), cc.Max(pu), cc.Max(pv) }; }
+  var lfilter = new ElementMulticategoryFilter(LINK_CATEGORIES.ToList());
+  foreach (var li in new FilteredElementCollector(document, view.Id).OfClass(typeof(RevitLinkInstance)).Cast<RevitLinkInstance>()) {
+    var ld = li.GetLinkDocument(); if (ld == null) continue; var T = li.GetTotalTransform(); linkNames.Add(ld.Title);
+    foreach (var e in new FilteredElementCollector(ld).WherePasses(lfilter).WhereElementIsNotElementType()) {
+      var bb = e.get_BoundingBox(null); if (bb == null) continue;
+      var cs = new[] { bb.Min, bb.Max, new XYZ(bb.Min.X, bb.Max.Y, bb.Min.Z), new XYZ(bb.Max.X, bb.Min.Y, bb.Max.Z) }.Select(q => T.OfPoint(q)).ToList();
+      if (!double.IsNaN(cutZ) && (cs.Min(q => q.Z) > cutZ || cs.Max(q => q.Z) < cutZ)) continue; // not cut by this plan
+      var r = new[] { cs.Min(pu), cs.Min(pv), cs.Max(pu), cs.Max(pv) };
+      if (crop != null && !boxHit(r, crop)) continue;
+      if (e is Wall w && (w.Location as LocationCurve)?.Curve is Curve wc) {
+        double hw = w.Width / 2; int key = 0; try { key = w.get_Parameter(BuiltInParameter.WALL_KEY_REF_PARAM).AsInteger(); } catch { }
+        XYZ ori = T.OfVector(w.Orientation); double off = key == 2 ? -hw : key == 3 ? hw : 0; // location line on a finish face: shift to the centre
+        var pts = wc.Tessellate().Select(q => T.OfPoint(q) + ori * off).ToList();
+        for (int i = 0; i + 1 < pts.Count; i++) {
+          var d = pts[i + 1] - pts[i]; var nn = new XYZ(-d.Y, d.X, 0); if (nn.GetLength() < 1e-9) continue; nn = nn.Normalize() * hw;
+          foreach (var o in new[] { nn, nn.Negate() }) {
+            var sg = new[] { pu(pts[i] + o), pv(pts[i] + o), pu(pts[i + 1] + o), pv(pts[i + 1] + o) };
+            lput(sg, new[] { Math.Min(sg[0], sg[2]), Math.Min(sg[1], sg[3]), Math.Max(sg[0], sg[2]), Math.Max(sg[1], sg[3]) }); } }
+        nLinkWalls++;
+      } else { lput(new[] { r[0], r[1], r[2], r[3], 0 }, r); nLinkOther++; }
+    }
+  }
+}
+string linkReport = linkNames.Count == 0 ? "linked models: none visible" : "linked models: " + string.Join(", ", linkNames.Distinct()) + " (" + nLinkWalls + " walls, " + nLinkOther + " other elements as obstacles)";
 // clashes of one candidate: text on boxes/pipes/leaders + own leaders through text, symbols or across leaders (0 = free)
 Func<double[], double, double, bool> inside = (b, x, y) => x >= b[0] - 0.5 * k && x <= b[2] + 0.5 * k && y >= b[1] - 0.5 * k && y <= b[3] + 0.5 * k;  // symbol the leader starts at
 Func<double[], List<double[]>, int> clashes = (rect, lead) =>
-  boxes.Count(b => boxHit(rect, b)) + (AVOID_PIPES ? segs.Count(s => segHit(rect, s)) : 0)
+  boxes.Count(b => boxHit(rect, b)) + (AVOID_PIPES ? segs.Count(s => segHit(rect, s)) : 0) + linkHits(rect)
   + lead.Sum(s => boxes.Count(b => segHit(b, s) && !inside(b, s[0], s[1])) + segs.Count(q => cross(s, q)));
 Action<double[], List<double[]>> commit = (rect, lead) => { boxes.Add(rect); texts.Add(rect); segs.AddRange(lead); };
 double g = GAP_MM * k, hh = TEXT_H_MM * k / 2, step = (TEXT_H_MM + 0.8) * k;
@@ -227,6 +274,7 @@ if (eqTag != null) {
 }
 var sb = new System.Text.StringBuilder();
 sb.AppendLine("View: " + view.Name + " 1:" + view.Scale);
+sb.AppendLine(linkReport);
 sb.AppendLine("riser tags: " + nRiser + " (" + nStacks + " stacks) | fixture tags: " + nFix + " | equipment tags: " + nEq + " | placed with a clash: " + nForced + " | left: " + nLeft + (nLeft > 0 ? " -> run again" : ""));
 foreach (var s in forced.Take(25)) sb.AppendLine("  check by eye: " + s);
 sb.AppendLine("time: " + secs().ToString("0.0") + " s");
