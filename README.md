@@ -22,6 +22,16 @@ Revit API Python (IronPython / CPython) inside Revit.
 | [sheets-from-list](skills/sheets-from-list/SKILL.md) | Sheets from a user's list (text or Excel), one plan per sheet matched by name, legend top-right, title block and size from existing sheets |
 | [sheet-annotation](skills/sheet-annotation/SKILL.md) | Pipe tags `<System>-ø<OD>` once per size zone, 100–500 mm from the size change; stacked labels for parallel pipes in a fixed system order, level shoulders, no clashes, image self-check; riser, fixture and equipment (radiator, meter) tags, lined up in columns per bathroom or shaft |
 
+## Workflow
+
+Run the skills step by step, in this order:
+
+1. **Plan views**: `plumbing-plan-views` creates and crops the plans.
+2. **Sheets**: `sheets-from-list` puts the plans on sheets.
+3. **Annotation**: `sheet-annotation` tags the plans on the sheets.
+
+Check the result of each step before starting the next.
+
 ## Repository layout
 
 ```

@@ -11,6 +11,10 @@ one working view per level for the current user. Views get their graphics and
 Project Browser folder from view templates, so the skill applies templates and
 never sets graphics or folder values on individual views.
 
+Step 1 of the drawing workflow: **plan views → sheets (`sheets-from-list`)
+→ annotation (`sheet-annotation`)**. Views are cropped here, before they go
+on sheets.
+
 ## Requirements
 
 - Revit with the model open, and an MCP bridge that runs C# inside Revit

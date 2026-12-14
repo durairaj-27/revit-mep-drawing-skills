@@ -10,8 +10,10 @@ drawing: one label per size, close to where the size changes; parallel pipes
 labelled together; no text on text, on pipes or on grid bubbles; leaders
 that never cross.
 
-Works best after `plumbing-plan-views` (one discipline per view) and before
-`sheets-from-list`.
+Step 3 of the drawing workflow: **plan views (`plumbing-plan-views`) →
+sheets (`sheets-from-list`) → annotation**. Tag the views once they are on
+their sheets: crop and scale are then final, so tags are placed inside the
+sheet's view and checked as they will print.
 
 ## Requirements
 

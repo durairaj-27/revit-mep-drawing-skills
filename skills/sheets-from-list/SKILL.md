@@ -8,8 +8,10 @@ description: Creates Revit sheets from a sheet list the user gives (text or Exce
 Creates only the sheets the user lists – views that don't need a sheet are
 left alone. One plan view per sheet, plus its legend.
 
-Works best after the `plumbing-plan-views` skill, whose views
-(`SV_<level>_<Discipline>`) and templates (`SV_<nn>_Plan_*`) it matches.
+Step 2 of the drawing workflow: **plan views (`plumbing-plan-views`) →
+sheets → annotation (`sheet-annotation`)**. It matches the views
+(`SV_<level>_<Discipline>`) and templates (`SV_<nn>_Plan_*`) that
+`plumbing-plan-views` creates. Annotate after the views are on their sheets.
 
 ## Requirements
 
