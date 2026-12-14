@@ -22,6 +22,7 @@ double TEXT_H_MM = 3.4;    //   not from the tag bounding box, which is wrong fo
 double GAP_MM = 1.0;       // paper mm clearance around the text
 double ATTACH_DY_MM = 0.51; // Revit attaches the leader this far ABOVE the tag head: heads are set this much lower so shoulders are level
                            //   (measured on exports: 0 -> rises 0.5 mm, 0.48 -> rises 1 px, 0.54 -> drops 1 px at 8000 px export). Depends on the tag family.
+string[] SYSTEM_ORDER = { "VF", "VR", "BK", "BV", "BC" }; // stack rows read top-down in this order (other systems after, alphabetically)
 double[] NEAR_CHANGE_MM = { 300, 200, 400, 150, 450, 100, 500 }; // model mm from the size change (reducer) along the new size: tag positions tried in this order
 bool AVOID_PIPES = true;   // keep tag text off other pipes
 int MAX_TAGS = 44;         // per call: each tag costs ~0.4 s, the bridge stops at 60 s and >50 changes need a plan. Re-run until "left: 0".
@@ -63,6 +64,7 @@ foreach (var p in pipes) {
 Func<long, XYZ> dir2 = id => { var d = crv[id].GetEndPoint(1) - crv[id].GetEndPoint(0); return new XYZ(d.X, d.Y, 0).Normalize(); };
 Func<long, XYZ> dir3 = id => (crv[id].GetEndPoint(1) - crv[id].GetEndPoint(0)).Normalize();
 Func<long, string> label = id => sys[id] + "-ø" + Math.Round((byId[id].get_Parameter(BuiltInParameter.RBS_PIPE_OUTER_DIAMETER)?.AsDouble() ?? dia[id]) * ft);
+Func<long, int> sysRank = id => { int ix = Array.IndexOf(SYSTEM_ORDER, sys[id]); return ix < 0 ? SYSTEM_ORDER.Length : ix; };
 
 // --- size zones: join connected pipes of the same system and size, in any direction ---
 var parent = new Dictionary<long, long>(); foreach (var id in crv.Keys) parent[id] = id;
@@ -162,7 +164,7 @@ Action<long, XYZ, XYZ, XYZ> mk = (id, on, head, elbow) => {
 Action<double[], List<double[]>> commit = (rect, lead) => { boxes.Add(rect); texts.Add(rect); segs.AddRange(lead); };
 double g = GAP_MM * k, hh = TEXT_H_MM * k / 2, step = (TEXT_H_MM + 0.8) * k;
 var ts = new[] { 0.5, 0.35, 0.65, 0.2, 0.8 };
-var LDS = new[] { LEADER_MM }; var SHS = new[] { SHOULDER_MM }; bool wide = false; // widened in the retry pass
+var LDS = new[] { LEADER_MM }; var SHS = new[] { SHOULDER_MM }; bool wide = false; bool nearOnly = false; // widened in the retry pass; nearOnly = retry tries near-change spots first
 
 // positions (curve parameter 0..1) on a host pipe: next to its size change first (NEAR_CHANGE_MM), then the general ones
 var zoneChg = zones.ToDictionary(z => z.Key, z => new List<XYZ>()); foreach (var ca in changeAt) zoneChg[find(ca.Item1)].Add(ca.Item2);
@@ -171,15 +173,17 @@ Func<long, List<double>> nearTs = host => { // the zone's size change may sit on
   var res = new List<double>(); var chg = zoneChg[find(host)]; if (chg.Count == 0) return res;
   var c = crv[host]; double L = c.Length; XYZ e0 = c.GetEndPoint(0), e1 = c.GetEndPoint(1);
   double m0 = chg.Min(q => plan(q, e0)), m1 = chg.Min(q => plan(q, e1)); bool atStart = m0 <= m1; double m = Math.Min(m0, m1);
-  if (m > 600 / ft) return res; // no size change at either end of this pipe
+  if (m > 1000 / ft) return res; // no size change near either end of this pipe
   foreach (var mm in NEAR_CHANGE_MM) { double along = mm / ft - m; if (along < 30 / ft || along >= L) continue; res.Add(atStart ? along / L : 1 - along / L); }
+  if (res.Count == 0) // the pipe starts too far from the change for the window: get as close as the pipe allows
+    foreach (var mm in new[] { 50.0, 100, 150, 200 }) { double along = mm / ft; if (along >= L - 30 / ft) continue; res.Add(atStart ? along / L : 1 - along / L); }
   return res;
 };
 // one tag on one pipe
 Func<long, bool> trySingle = host => {
   var c = crv[host]; string txt = label(host); double hw = txt.Length * CHAR_MM * k / 2;
   var d = dir2(host); bool alongV = Math.Abs(d.DotProduct(U)) > Math.Abs(d.DotProduct(R));
-  var near = nearTs(host); var tlist = near.Count > 0 && !wide ? near : near.Concat(ts).ToList();
+  var near = nearTs(host); var tlist = near.Count > 0 && (!wide || nearOnly) ? near : near.Concat(ts).ToList();
   foreach (var t in tlist) {
     XYZ pm = c.Evaluate(t, true); double cu = pu(pm), cv = pv(pm);
     if (alongV) {
@@ -204,7 +208,7 @@ Func<long, bool> trySingle = host => {
 };
 
 // a stacked label group (2-3 lines) on parallel pipes of different systems, host first in the list
-Func<List<long>, bool> tryGroup = grp => {
+Func<List<long>, bool, bool> tryGroupAt = (grp, strictOrder) => {
   long a = grp[0]; var c = crv[a]; var d = dir2(a); bool alongV = Math.Abs(d.DotProduct(U)) > Math.Abs(d.DotProduct(R));
   int n = grp.Count; double hw = grp.Max(i => label(i).Length) * CHAR_MM * k / 2;
   var c0 = c.GetEndPoint(0); var cd = c.GetEndPoint(1) - c0; double cl2 = cd.X * cd.X + cd.Y * cd.Y;
@@ -219,7 +223,7 @@ Func<List<long>, bool> tryGroup = grp => {
   Func<long, double, double> clampV = (id, v) => { double a0 = pv(crv[id].GetEndPoint(0)), a1 = pv(crv[id].GetEndPoint(1)), m = Math.Min(0.05, Math.Abs(a1 - a0) / 4);
     return Math.Max(Math.Min(a0, a1) + m, Math.Min(Math.Max(a0, a1) - m, v)); };
   var nearG = nearTs(a).Where(t => t >= lo && t <= hi).ToList();
-  var tlist = nearTs(a).Count > 0 && !wide ? nearG : nearG.Concat(ts.Select(t => lo + t * (hi - lo))).ToList();
+  var tlist = nearTs(a).Count > 0 && (!wide || nearOnly) ? nearG : nearG.Concat(ts.Select(t => lo + t * (hi - lo))).ToList();
   var nearSet = new HashSet<double>(nearG); var chgA = zoneChg[find(a)];
   foreach (var tq in tlist) {
     XYZ pa = c.Evaluate(tq, true);
@@ -232,10 +236,10 @@ Func<List<long>, bool> tryGroup = grp => {
     if (!ok) continue;
     var us = pts.Select(pu).ToList(); var vs = pts.Select(pv).ToList();
     if (alongV) { // pipes run up/down: labels on one side, rows top-down in system order, straight leaders
-      var order = Enumerable.Range(0, n).OrderBy(j => sys[grp[j]], StringComparer.Ordinal).ToList();
-      var mids = new List<double> { pv(pa) };
-      if (nearSet.Contains(tq) && chgA.Count > 0) { // next to a size change: the nearest row at pa, the other rows grow away from the change
-        var cp = chgA.OrderBy(q => plan(q, pa)).First(); double away = Math.Sign(pv(pa) - pv(cp)); if (away == 0) away = 1;
+      var order = Enumerable.Range(0, n).OrderBy(j => sysRank(grp[j])).ThenBy(j => sys[grp[j]], StringComparer.Ordinal).ToList();
+      var mids = new List<double> { pv(pa) }; double away = 0; bool nearT = nearSet.Contains(tq) && chgA.Count > 0;
+      if (nearT) { // next to a size change: the nearest row at pa, the other rows grow away from the change
+        var cp = chgA.OrderBy(q => plan(q, pa)).First(); away = Math.Sign(pv(pa) - pv(cp)); if (away == 0) away = 1;
         mids[0] = pv(pa) + away * (n - 1) / 2.0 * step;
       }
       if (wide) { // short pipes between other pipes: stack beyond the pipe ends, bent leaders reach back
@@ -245,13 +249,20 @@ Func<List<long>, bool> tryGroup = grp => {
         for (int sh = 0; sh < 3; sh++) { mids.Add(vhi + half + sh * step); mids.Add(vlo - half - sh * step); }
       }
       for (int mi = 0; mi < mids.Count; mi++) {
-      double mid = mids[mi];
-      foreach (var ld in LDS) foreach (var s in new[] { 1, -1 }) {
+      double mid0 = mids[mi];
+      // beside a size change rows stay in system order; if that puts the host's leader too far from the change, slide the stack so the host's row sits at the near spot
+      double hostMid = pv(pa) - ((n - 1) / 2.0 - order.IndexOf(0)) * step;
+      foreach (var mid in mi == 0 && nearT && n > 1 ? new[] { mid0, hostMid } : new[] { mid0 })
+      // beyond the pipe ends the rows must follow the pipes (no crossing leaders): try first the side where that is also system order
+      foreach (var s in new[] { 1, -1 }.OrderBy(sx => mi == 0 || Enumerable.Range(0, n).OrderBy(j => (mid > vs[j] ? 1 : -1) * sx * us[j]).SequenceEqual(order) ? 0 : 1).ToArray())
+      foreach (var ld in LDS) {
         double outerU = s > 0 ? us.Max() : us.Min(), hu = outerU + s * (ld * k + hw);
         // rows: beside the pipes -> system order; beyond the pipe ends -> the pipe nearest the text takes the nearest row (no crossings)
         var ord = mi == 0 ? order : Enumerable.Range(0, n).OrderBy(j => (mid > vs[j] ? 1 : -1) * s * us[j]).ToList();
+        if (strictOrder && !ord.SequenceEqual(order)) continue;
         var rows = new double[n]; for (int r = 0; r < n; r++) rows[ord[r]] = mid + ((n - 1) / 2.0 - r) * step;
         var ve = Enumerable.Range(0, n).Select(j => clampV(grp[j], rows[j])).ToArray(); // leader end on each pipe
+        if (mi == 0 && nearT && chgA.Min(q => plan(q, at(us[0], ve[0], pts[0]))) * ft > NEAR_CHANGE_MM.Max() + 20) continue; // host leader drifted past the near-change band
         var rect = new[] { hu - hw - g, mid - (n - 1) / 2.0 * step - hh - g, hu + hw + g, mid + (n - 1) / 2.0 * step + hh + g };
         var lead = new List<double[]>(); // square leaders: along the pipe to the row, then across into the text
         for (int j = 0; j < n; j++) {
@@ -267,11 +278,12 @@ Func<List<long>, bool> tryGroup = grp => {
         commit(rect, lead); return true;
       }
       }
-    } else { // pipes run across: rows stacked above/below; outermost pipe -> nearest row; leaders stepped so they never cross
+    } else { // pipes run across: rows stacked above/below in system order; the leader of the row nearest the pipes is nearest the text, so leaders never cross
       double cu = pu(pa);
       foreach (var sh in SHS) foreach (var sv in new[] { 1, -1 }) foreach (var su in new[] { 1, -1 }) {
-        var order = Enumerable.Range(0, n).OrderByDescending(j => sv * vs[j]).ToList(); // outer first
-        double near = vs[order[0]] + sv * sh * k;
+        var topDown = Enumerable.Range(0, n).OrderBy(j => sysRank(grp[j])).ThenBy(j => sys[grp[j]], StringComparer.Ordinal).ToList();
+        var order = sv < 0 ? topDown : Enumerable.Reverse(topDown).ToList(); // order[r] = row r counted out from the pipes
+        double near = (sv > 0 ? vs.Max() : vs.Min()) + sv * sh * k;
         double textStart = cu + su * (1.2 * (n - 1) + 1.5) * k, hu = textStart + su * hw;
         var rows = new double[n]; var lu = new double[n];
         for (int r = 0; r < n; r++) { rows[order[r]] = near + sv * r * step; lu[order[r]] = cu + su * 1.2 * (n - 1 - r) * k; }
@@ -286,6 +298,8 @@ Func<List<long>, bool> tryGroup = grp => {
   }
   return false;
 };
+// every position with the rows in system order (e.g. VF above VR) is tried before any position that needs another order
+Func<List<long>, bool> tryGroup = grp => tryGroupAt(grp, true) || tryGroupAt(grp, false);
 
 // --- which zones need a tag ---
 var eligible = new List<long>(); int nShort = 0, nDone = 0;
@@ -300,6 +314,8 @@ var doneZones = new HashSet<long>();
 var stacked = new HashSet<long>(); // pipes that already carry a label from this run
 Func<long, List<long>> partnersOf = host => { // nearest parallel pipe per other system, zones that still need a tag
   var mid = crv[host].Evaluate(0.5, true); var da = dir2(host); var best = new Dictionary<string, long>(); var bd = new Dictionary<string, double>();
+  var nearAlong = nearTs(host).Select(t => t * crv[host].Length).ToList();   // positions 100-500 mm from the size change
+  double margin = 30 / ft;
   foreach (var q in horiz) {
     if (q == host || sys[q] == sys[host] || crv[q].Length * ft < PARTNER_MIN_MM) continue;
     long zq = find(q); if (zq == find(host) || taggedPipes.Contains(q) || stacked.Contains(q)) continue;
@@ -309,7 +325,10 @@ Func<long, List<long>> partnersOf = host => { // nearest parallel pipe per other
     var h0 = crv[host].GetEndPoint(0); double hl = crv[host].Length; // q must run beside the host for >= PARTNER_MIN_MM
     double qa = (crv[q].GetEndPoint(0) - h0).X * da.X + (crv[q].GetEndPoint(0) - h0).Y * da.Y, qb = (crv[q].GetEndPoint(1) - h0).X * da.X + (crv[q].GetEndPoint(1) - h0).Y * da.Y;
     if (Math.Min(hl, Math.Max(qa, qb)) - Math.Max(0, Math.Min(qa, qb)) < PARTNER_MIN_MM / ft) continue;
-    if (!bd.ContainsKey(sys[q]) || perp < bd[sys[q]]) { bd[sys[q]] = perp; best[sys[q]] = q; }
+    // a partner that runs beside a near-change position beats a closer one that does not (stack can sit near the change)
+    bool coversNear = nearAlong.Any(s => s >= Math.Min(qa, qb) + margin && s <= Math.Max(qa, qb) - margin);
+    double score = perp + (nearAlong.Count > 0 && !coversNear ? 1000 : 0);
+    if (!bd.ContainsKey(sys[q]) || score < bd[sys[q]]) { bd[sys[q]] = score; best[sys[q]] = q; }
   }
   return best.Keys.OrderBy(x => bd[x]).Take(MAX_STACK - 1).Select(x => best[x]).ToList();
 };
@@ -320,10 +339,18 @@ int nTagged = 0, nLeft = 0, nPairs = 0; var noSpace = new List<string>();
 var retry = new List<long>(); double hostMin = MIN_HOST_MM; var usedHosts = new HashSet<long>();
 Action<long, bool> place = (zr, last) => {
   var hz = zones[zr].Where(i => horiz.Contains(i) && crv[i].Length * ft >= hostMin).ToList();
-  var hosts = hz.OrderByDescending(i => nearTs(i).Count > 0 ? 1 : 0).ThenByDescending(i => crv[i].Length).Take(4).ToList();
+  // hosts nearest to the size change first, then the longest
+  Func<long, double> chgDist = i => { var chg = zoneChg[zr]; if (chg.Count == 0) return 0;
+    return Math.Round(Math.Min(chg.Min(q => plan(q, crv[i].GetEndPoint(0))), chg.Min(q => plan(q, crv[i].GetEndPoint(1)))) * ft / 100); };
+  var hosts = hz.OrderByDescending(i => nearTs(i).Count > 0 ? 1 : 0).ThenBy(chgDist).ThenByDescending(i => crv[i].Length).Take(4).ToList();
   if (hosts.Count == 0) { doneZones.Add(zr); return; }
   bool placed = false;
+  // retry pass: every host near its size change first (stack, then lone tag), only then anywhere along the pipe
+  foreach (var no in wide ? new[] { true, false } : new[] { false }) {
+  nearOnly = no;
+  bool anyNear = hosts.Any(i => nearTs(i).Count > 0);
   foreach (var host in hosts) {
+    if (anyNear && (!wide || no) && nearTs(host).Count == 0) continue; // a host at the change waits for the retry rather than a far host taking the zone
     var mates = PAIRS ? partnersOf(host) : new List<long>();
     while (mates.Count > 0 && nTagged + 1 + mates.Count > MAX_TAGS) mates.RemoveAt(mates.Count - 1);
     bool grouped = false;
@@ -334,6 +361,9 @@ Action<long, bool> place = (zr, last) => {
     if (grouped) { placed = true; usedHosts.Add(host); break; }
     if ((last || mates.Count == 0) && trySingle(host)) { nTagged++; placed = true; usedHosts.Add(host); break; } // with partners: a lone tag only after the stack retry failed
   }
+  if (placed) break;
+  }
+  nearOnly = false;
   if (placed || last) doneZones.Add(zr);
   if (!placed) { if (last) noSpace.Add(label(hosts[0]) + " (" + hosts[0] + ")"); else retry.Add(zr); }
 };

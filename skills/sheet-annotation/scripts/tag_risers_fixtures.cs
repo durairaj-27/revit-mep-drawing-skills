@@ -5,6 +5,8 @@
 //   elbow, then a level shoulder into the text.
 // Fixtures: one tag per fixture with a straight leader, text to the side; the nearest free spot wins
 //   (right side and slightly up first, like a hand-drawn plan).
+// Mechanical equipment (radiators, meters): text centred above the element (below if above is taken),
+//   short straight leader; equipment taller than wide gets the text beside it.
 // No free spot: the tag goes where it clashes least and is listed as "check by eye".
 // Already tagged elements are skipped, so the script is safe to run again.
 // ===== INPUTS =====
@@ -13,6 +15,9 @@ string RISER_TAG = "CW_TAG_Pipe_SystemAbbreviation";      // pipe tag family (or
 string FIXTURE_TAG = "CW_TAG_PlumbingFixture_DrwTypeMark";// fixture tag family (or type); "" = skip fixtures
 string FIXTURE_FAMILY_CONTAINS = "Domestic-Water";        // tag only fixtures whose family name contains this ("" = all)
 string FIXTURE_TEXT_PARAM = "DrwTypeMark_Type_CW";        // type parameter the fixture tag shows (for the text width); "" = read the tag (slow)
+string EQUIPMENT_TAG = "CW_TAG_MechanicalEquipment_DrwTypeMarkID"; // mechanical equipment tag family (or type); "" = skip equipment
+double EQUIP_GAP_MM = 3;      // paper mm between the equipment and the text (the leader length)
+double EQUIP_DX_MM = -0.19;   // paper mm: tag head left of the leader point so the leader hangs straight (depends on the tag family: measure on one tag placed by hand)
 double RISER_MIN_MM = 100;    // shorter vertical pipes are ignored
 double SAME_RISER_MM = 30;    // vertical pipes of one system closer than this are one riser
 double STACK_MM = 300;        // risers of different systems closer than this share one stack
@@ -35,6 +40,8 @@ var riserTag = findTag(BuiltInCategory.OST_PipeTags, RISER_TAG);
 var fixTag = findTag(BuiltInCategory.OST_PlumbingFixtureTags, FIXTURE_TAG);
 if (!string.IsNullOrEmpty(RISER_TAG) && riserTag == null) return "STOP: pipe tag '" + RISER_TAG + "' not loaded";
 if (!string.IsNullOrEmpty(FIXTURE_TAG) && fixTag == null) return "STOP: fixture tag '" + FIXTURE_TAG + "' not loaded";
+var eqTag = findTag(BuiltInCategory.OST_MechanicalEquipmentTags, EQUIPMENT_TAG);
+if (!string.IsNullOrEmpty(EQUIPMENT_TAG) && eqTag == null) return "STOP: equipment tag '" + EQUIPMENT_TAG + "' not loaded";
 // half text width in model units, per character (measured on 2.5 mm text)
 Func<string, double> halfW = s => {
   double w = 0;
@@ -55,11 +62,12 @@ foreach (var e in new FilteredElementCollector(document, view.Id).WherePasses(an
     var er = new[] { pu(h) - ew, pv(h) - eh, pu(h) + ew, pv(h) + eh }; boxes.Add(er); texts.Add(er);
   } else { var bb = e.get_BoundingBox(view); addBB(bb, boxes); addBB(bb, texts); }
 }
-var fixtures = new List<Element>();
+var fixtures = new List<Element>(); var equipment = new List<Element>();
 foreach (var bic in new[] { BuiltInCategory.OST_MechanicalEquipment, BuiltInCategory.OST_PlumbingFixtures, BuiltInCategory.OST_PipeAccessory })
   foreach (var e in new FilteredElementCollector(document, view.Id).OfCategory(bic).WhereElementIsNotElementType().ToElements()) {
     addBB(e.get_BoundingBox(view), boxes);
     if (bic == BuiltInCategory.OST_PlumbingFixtures) fixtures.Add(e);
+    if (bic == BuiltInCategory.OST_MechanicalEquipment) equipment.Add(e);
   }
 foreach (Grid gr in new FilteredElementCollector(document, view.Id).OfClass(typeof(Grid)).Cast<Grid>()) {
   try { foreach (var gc in gr.GetCurvesInView(DatumExtentType.ViewSpecific, view))
@@ -99,7 +107,7 @@ Func<double[], List<double[]>, int> clashes = (rect, lead) =>
   + lead.Sum(s => boxes.Count(b => segHit(b, s) && !inside(b, s[0], s[1])) + segs.Count(q => cross(s, q)));
 Action<double[], List<double[]>> commit = (rect, lead) => { boxes.Add(rect); texts.Add(rect); segs.AddRange(lead); };
 double g = GAP_MM * k, hh = TEXT_H_MM * k / 2, step = (TEXT_H_MM + 0.8) * k;
-int nRiser = 0, nStacks = 0, nFix = 0, nForced = 0, nLeft = 0; var forced = new List<string>();
+int nEq = 0; int nRiser = 0, nStacks = 0, nFix = 0, nForced = 0, nLeft = 0; var forced = new List<string>();
 // ---- risers ----
 if (riserTag != null) {
   Func<Autodesk.Revit.DB.Plumbing.Pipe, string> sysOf = p => p.get_Parameter(BuiltInParameter.RBS_DUCT_PIPE_SYSTEM_ABBREVIATION_PARAM)?.AsString() ?? "";
@@ -120,7 +128,7 @@ if (riserTag != null) {
     stacks.Add(st);
   }
   foreach (var st in stacks) {
-    if (nRiser + nFix + st.Count > MAX_TAGS || secs() > TIME_LIMIT_S) { nLeft += st.Count; continue; }
+    if (nRiser + nFix + nEq + st.Count > MAX_TAGS || secs() > TIME_LIMIT_S) { nLeft += st.Count; continue; }
     int n = st.Count; var pts = st.Select(mid).ToList(); var us = pts.Select(pu).ToList(); var vs = pts.Select(pv).ToList();
     double hw = st.Max(p => halfW(label(p))); double vMid = vs.Average();
     // rows top-down in system order; if those leaders would cross, higher riser first
@@ -160,7 +168,7 @@ if (fixTag != null) {
   var todo = fixtures.Where(f => !tagged.Contains(f.Id.Value) && (string.IsNullOrEmpty(FIXTURE_FAMILY_CONTAINS)
     || ((document.GetElement(f.GetTypeId()) as ElementType)?.FamilyName ?? "").Contains(FIXTURE_FAMILY_CONTAINS))).ToList();
   foreach (var f in todo) {
-    if (nRiser + nFix + 1 > MAX_TAGS || secs() > TIME_LIMIT_S) { nLeft++; continue; }
+    if (nRiser + nFix + nEq + 1 > MAX_TAGS || secs() > TIME_LIMIT_S) { nLeft++; continue; }
     var bb = f.get_BoundingBox(view); if (bb == null) continue; var cp = (bb.Min + bb.Max) / 2; double cu = pu(cp), cv = pv(cp);
     double fu = Math.Abs(pu(bb.Max) - pu(bb.Min)) / 2;
     var tag = IndependentTag.Create(document, fixTag.Id, view.Id, new Reference(f), true, TagOrientation.Horizontal, cp);
@@ -185,9 +193,41 @@ if (fixTag != null) {
     commit(bRect, bLead); nFix++;
   }
 }
+// ---- mechanical equipment ----
+if (eqTag != null) {
+  foreach (var f in equipment.Where(x => !tagged.Contains(x.Id.Value))) {
+    if (nRiser + nFix + nEq + 1 > MAX_TAGS || secs() > TIME_LIMIT_S) { nLeft++; continue; }
+    var bb = f.get_BoundingBox(view); if (bb == null) continue; var cp = (bb.Min + bb.Max) / 2; double cu = pu(cp), cv = pv(cp);
+    double fu = Math.Abs(pu(bb.Max) - pu(bb.Min)) / 2, fv = Math.Abs(pv(bb.Max) - pv(bb.Min)) / 2;
+    var lp = (f.Location as LocationPoint)?.Point; double au = lp != null ? pu(lp) : cu, av = lp != null ? pv(lp) : cv; // the attached leader ends at the insertion point
+    var tag = IndependentTag.Create(document, eqTag.Id, view.Id, new Reference(f), true, TagOrientation.Horizontal, cp);
+    tag.LeaderEndCondition = LeaderEndCondition.Attached;
+    string txt = tag.TagText; double hw = halfW(txt);
+    int best = int.MaxValue; double[] bRect = null; List<double[]> bLead = null; double bHu = 0, bRow = 0;
+    var cands = new List<Tuple<double, double, double[], int>>(); // head u, row, leader, penalty (0 = preferred side)
+    foreach (var extra in new[] { 0.0, 3, 6 })
+      foreach (var s in new[] { 1, -1 }) {
+        foreach (var du in new[] { 0.0, -0.5, 0.5 }) { // above / below: over the leader point (straight leader) first
+          double hu = au + EQUIP_DX_MM * k + du * fu, row = cv + s * (fv + (EQUIP_GAP_MM + extra) * k + hh);
+          cands.Add(Tuple.Create(hu, row, new[] { au, cv + s * fv, hu, row - s * hh }, (fu >= fv ? 0 : 1) + (du != 0 ? 2 : 0))); }
+        { double hu = cu + s * (fu + (EQUIP_GAP_MM + extra) * k + hw); // beside, level with the leader point
+          cands.Add(Tuple.Create(hu, av, new[] { cu + s * fu, av, hu - s * hw, av }, fu >= fv ? 1 : 0)); }
+      }
+    foreach (var c in cands.OrderBy(x => x.Item4)) {
+      if (best == 0) break;
+      var rect = new[] { c.Item1 - hw - g, c.Item2 - hh - g, c.Item1 + hw + g, c.Item2 + hh + g };
+      var lead = new List<double[]> { c.Item3 };
+      int cl = clashes(rect, lead);
+      if (cl < best) { best = cl; bRect = rect; bLead = lead; bHu = c.Item1; bRow = c.Item2; }
+    }
+    if (best > 0) { nForced++; forced.Add("'" + txt + "' (equipment " + f.Id.Value + ")"); }
+    tag.TagHeadPosition = at(bHu, bRow, cp) - U * (ATTACH_DY_MM * k);
+    commit(bRect, bLead); nEq++;
+  }
+}
 var sb = new System.Text.StringBuilder();
 sb.AppendLine("View: " + view.Name + " 1:" + view.Scale);
-sb.AppendLine("riser tags: " + nRiser + " (" + nStacks + " stacks) | fixture tags: " + nFix + " | placed with a clash: " + nForced + " | left: " + nLeft + (nLeft > 0 ? " -> run again" : ""));
+sb.AppendLine("riser tags: " + nRiser + " (" + nStacks + " stacks) | fixture tags: " + nFix + " | equipment tags: " + nEq + " | placed with a clash: " + nForced + " | left: " + nLeft + (nLeft > 0 ? " -> run again" : ""));
 foreach (var s in forced.Take(25)) sb.AppendLine("  check by eye: " + s);
 sb.AppendLine("time: " + secs().ToString("0.0") + " s");
 return sb.ToString();
