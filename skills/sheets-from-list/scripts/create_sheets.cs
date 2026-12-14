@@ -24,6 +24,14 @@ double LEGEND_FROM_TOP_MM = 2;      // legend box top edge  = title block top ed
 double RIGHT_COLUMN_MM = 205;       // width kept free at the right for legend / schedules / title block text
 double MARGIN_MM = 10;              // margin around the drawing area
 double LABEL_SPACE_MM = 20;         // room kept under the view for its title label
+// With large linked models, putting a plan on a sheet regenerates it with the links (17-45 s per sheet in testing),
+// so one call that does everything goes past the bridge's time limit. Then run the phases one after another:
+//   "place"    - create the sheets and put the plan + legend on them, no layout; MAX_SHEETS_PER_CALL per call, re-run until "left: 0"
+//   "position" - pick the title block size, centre the plan, legend top-right (every sheet of SHEETS that exists)
+//   "titles"   - fit the view title lines to the text, all sheets of SHEETS in one call
+//   "all"      - everything per sheet in one call (models without big links)
+string PHASE = "all";
+int MAX_SHEETS_PER_CALL = 1;
 // ===========================================
 
 // discipline keywords (EN / DA / NO) -> discipline code. Longest keywords are tested first.
@@ -119,13 +127,97 @@ Func<string, View> discTemplate = code => code == "ALL"
     ? templates.FirstOrDefault(t => t.Name == "SV_Plan_VVS")
     : templates.FirstOrDefault(t => t.ViewType == ViewType.FloorPlan && t.Name.StartsWith("SV_" + code + "_Plan_"));
 
-int made = 0, skipped = 0;
+int made = 0, skipped = 0, existed = 0;
 List<FamilySymbol> sizeOrder = null;   // allowed title block sizes, worked out on the first sheet
+Func<FamilySymbol, double[]> estSize = null; // estimated sheet size (width, height) of a size-named type
+Func<FamilyInstance, ViewSheet, List<FamilySymbol>> getSizeOrder = (tb0, sh0) => {
+    // learn the size module from the current type (e.g. "TB 1x1" = 210 x 297), estimate every type from its name
+    var b0 = tb0.get_BoundingBox(sh0); var m0 = rx.Match(tb0.Symbol.Name);
+    double U = (b0.Max.X - b0.Min.X) / num(m0.Groups[1].Value), V = (b0.Max.Y - b0.Min.Y) / num(m0.Groups[2].Value);
+    Func<FamilySymbol, double[]> est = t => { var mt = rx.Match(t.Name); return new[] { num(mt.Groups[1].Value) * U, num(mt.Groups[2].Value) * V }; };
+    estSize = est;
+    var order = new List<FamilySymbol>();
+    double tol = ft(5);
+    foreach (var s in SHEET_SIZES_MM)
+    {
+        double sw = ft(s[0]), sh = ft(s[1]);
+        var exact = sizeTypes.FirstOrDefault(t => { var e = est(t); return Math.Abs(e[0] - sw) < tol && Math.Abs(e[1] - sh) < tol; });
+        var pick = exact ?? sizeTypes.Where(t => { var e = est(t); return e[0] >= sw - tol && e[1] >= sh - tol; })
+            .OrderBy(t => est(t)[0] * est(t)[1]).FirstOrDefault();
+        if (pick != null && !order.Contains(pick)) order.Add(pick);
+        sb.AppendLine("size " + s[0] + "x" + s[1] + " -> " + (pick == null ? "none in family" : pick.Name + (exact != null ? "" : " (nearest larger, " + mm(est(pick)[0]) + "x" + mm(est(pick)[1]) + ")")));
+    }
+    return order.Count > 0 ? order : sizeTypes;   // no allowed size found: smallest that fits
+};
+Func<Viewport, bool> isLegendVp = v => (document.GetElement(v.ViewId) as View)?.ViewType == ViewType.Legend;
+
+// ---- phases "position" and "titles": lay out sheets made with PHASE = "place" ----
+if (PHASE == "position" || PHASE == "titles")
+{
+    var mine = SHEETS.Select(r => sheets.FirstOrDefault(s => s.SheetNumber == r[0].Trim())).Where(s => s != null).ToList();
+    if (PHASE == "titles")
+    {   // title line as long as the title text: shrink every line, one regenerate, measure, set
+        var fit = new List<Tuple<ViewSheet, Viewport>>();
+        foreach (var s in mine) foreach (var id in s.GetAllViewports())
+        { var v = document.GetElement(id) as Viewport; if (!isLegendVp(v)) { v.LabelLineLength = ft(1); fit.Add(Tuple.Create(s, v)); } }
+        document.Regenerate();
+        foreach (var f in fit)
+        {
+            var lab = f.Item2.GetLabelOutline(); f.Item2.LabelLineLength = lab.MaximumPoint.X - lab.MinimumPoint.X;
+            sb.AppendLine("TITLE " + f.Item1.SheetNumber + ": line " + mm(f.Item2.LabelLineLength) + " mm");
+        }
+        sb.AppendLine("title lines fitted=" + fit.Count);
+        return sb.ToString();
+    }
+    // 1) title block size: from the size estimate, so all sheets share ONE regenerate (each one is slow with big links)
+    Func<double, double, double, double, bool> fitsWH = (vw, vh, w, h) => vw <= w - ft(RIGHT_COLUMN_MM) - ft(MARGIN_MM) && vh + ft(LABEL_SPACE_MM) <= h - 2 * ft(MARGIN_MM);
+    bool resized = false;
+    if (sizeTypes != null) foreach (var s in mine)
+    {
+        var vp = s.GetAllViewports().Select(id => document.GetElement(id) as Viewport).FirstOrDefault(v => !isLegendVp(v)); if (vp == null) continue;
+        var tb = tbOf(s); var o = vp.GetBoxOutline(); var bb = tb.get_BoundingBox(s);
+        double vw = o.MaximumPoint.X - o.MinimumPoint.X, vh = o.MaximumPoint.Y - o.MinimumPoint.Y;
+        if (fitsWH(vw, vh, bb.Max.X - bb.Min.X, bb.Max.Y - bb.Min.Y)) continue;
+        if (sizeOrder == null) sizeOrder = getSizeOrder(tb, s);
+        var pick = sizeOrder.FirstOrDefault(t => { var e = estSize(t); return fitsWH(vw, vh, e[0], e[1]); }) ?? sizeOrder.Last();
+        if (tb.Symbol.Id != pick.Id) { tb.ChangeTypeId(pick.Id); resized = true; }
+    }
+    if (resized) document.Regenerate();
+    // 2) centre the plan, legend top-right
+    foreach (var s in mine)
+    {
+        var onSheet = s.GetAllViewports().Select(id => document.GetElement(id) as Viewport).ToList();
+        var vp = onSheet.FirstOrDefault(v => !isLegendVp(v)); var lv = onSheet.FirstOrDefault(isLegendVp);
+        if (vp == null) { sb.AppendLine("SKIP " + s.SheetNumber + ": no view on the sheet"); continue; }
+        var tb = tbOf(s);
+        var o = vp.GetBoxOutline();
+        double vw = o.MaximumPoint.X - o.MinimumPoint.X, vh = o.MaximumPoint.Y - o.MinimumPoint.Y;
+        var bb = tb.get_BoundingBox(s); bool fits = fitsWH(vw, vh, bb.Max.X - bb.Min.X, bb.Max.Y - bb.Min.Y);
+        double x0 = bb.Min.X + ft(MARGIN_MM), x1 = bb.Max.X - ft(RIGHT_COLUMN_MM), y0 = bb.Min.Y + ft(MARGIN_MM), y1 = bb.Max.Y - ft(MARGIN_MM);
+        var c0 = vp.GetBoxCenter(); // keep Z: plan viewports carry their level in Z
+        vp.SetBoxCenter(new XYZ((x0 + x1) / 2, (y0 + y1) / 2 + ft(LABEL_SPACE_MM) / 2, c0.Z));
+        string res = "POSITIONED " + s.SheetNumber + ": " + tb.Symbol.Name + " " + mm(bb.Max.X - bb.Min.X) + "x" + mm(bb.Max.Y - bb.Min.Y)
+            + " | view " + mm(vw) + "x" + mm(vh) + (fits ? "" : " (WARN: larger than the drawing area)");
+        if (lv != null)
+        {
+            var target = new XYZ(bb.Max.X - ft(LEGEND_FROM_RIGHT_MM), bb.Max.Y - ft(LEGEND_FROM_TOP_MM), 0);
+            var lo = lv.GetBoxOutline();
+            lv.SetBoxCenter(lv.GetBoxCenter() + (target - new XYZ(lo.MinimumPoint.X, lo.MaximumPoint.Y, 0)));
+            res += " | legend top-right";
+        }
+        sb.AppendLine(res);
+    }
+    sb.AppendLine("positioned=" + mine.Count + " - next: PHASE = \"titles\"");
+    return sb.ToString();
+}
+
+int toPlace = SHEETS.Count(r => !sheets.Any(s => s.SheetNumber == r[0].Trim()));
 foreach (var row in SHEETS)
 {
+    if (PHASE == "place" && made >= MAX_SHEETS_PER_CALL) break;
     string sNum = row[0].Trim(), name = row[1].Trim(), viewName = row.Length > 2 ? row[2].Trim() : "", legendName = row.Length > 3 ? row[3].Trim() : "";
     string tag = sNum + " " + name + ": ";
-    if (sheets.Any(s => s.SheetNumber == sNum)) { sb.AppendLine("SKIP " + tag + "sheet number already exists"); skipped++; continue; }
+    if (sheets.Any(s => s.SheetNumber == sNum)) { if (PHASE != "place") sb.AppendLine("SKIP " + tag + "sheet number already exists"); skipped++; existed++; continue; }
 
     // --- find the view ---
     View view = null; string code = null;
@@ -184,6 +276,16 @@ foreach (var row in SHEETS)
     }
     document.Regenerate();
 
+    if (PHASE == "place")
+    {   // plan + legend on the sheet, no layout: "position" and "titles" follow
+        var pvp = Viewport.Create(document, sheet.Id, view.Id, XYZ.Zero);
+        if (viewVpType != null) pvp.ChangeTypeId(viewVpType);
+        if (legend != null) { var plv = Viewport.Create(document, sheet.Id, legend.Id, XYZ.Zero); if (legendVpType != null) plv.ChangeTypeId(legendVpType); }
+        placedViewIds.Add(view.Id.Value); made++;
+        sb.AppendLine("PLACED " + tag + "view " + view.Name + (legend != null ? " | legend " + legend.Name : ""));
+        continue;
+    }
+
     // --- place the view, then pick the title block size (size-named family) ---
     var vp = Viewport.Create(document, sheet.Id, view.Id, XYZ.Zero);
     if (viewVpType != null) vp.ChangeTypeId(viewVpType);
@@ -195,24 +297,7 @@ foreach (var row in SHEETS)
         && vh + ft(LABEL_SPACE_MM) <= (b.Max.Y - b.Min.Y) - 2 * ft(MARGIN_MM);
     if (sizeTypes != null)
     {
-        if (sizeOrder == null)
-        {   // learn the size module from the smallest type (e.g. "TB 1x1" = 210 x 297), estimate every type from its name
-            var b0 = tb.get_BoundingBox(sheet); var m0 = rx.Match(tb.Symbol.Name);
-            double U = (b0.Max.X - b0.Min.X) / num(m0.Groups[1].Value), V = (b0.Max.Y - b0.Min.Y) / num(m0.Groups[2].Value);
-            Func<FamilySymbol, double[]> est = t => { var mt = rx.Match(t.Name); return new[] { num(mt.Groups[1].Value) * U, num(mt.Groups[2].Value) * V }; };
-            sizeOrder = new List<FamilySymbol>();
-            double tol = ft(5);
-            foreach (var s in SHEET_SIZES_MM)
-            {
-                double sw = ft(s[0]), sh = ft(s[1]);
-                var exact = sizeTypes.FirstOrDefault(t => { var e = est(t); return Math.Abs(e[0] - sw) < tol && Math.Abs(e[1] - sh) < tol; });
-                var pick = exact ?? sizeTypes.Where(t => { var e = est(t); return e[0] >= sw - tol && e[1] >= sh - tol; })
-                    .OrderBy(t => est(t)[0] * est(t)[1]).FirstOrDefault();
-                if (pick != null && !sizeOrder.Contains(pick)) sizeOrder.Add(pick);
-                sb.AppendLine("size " + s[0] + "x" + s[1] + " -> " + (pick == null ? "none in family" : pick.Name + (exact != null ? "" : " (nearest larger, " + mm(est(pick)[0]) + "x" + mm(est(pick)[1]) + ")")));
-            }
-            if (sizeOrder.Count == 0) sizeOrder = sizeTypes;   // no allowed size found: smallest that fits
-        }
+        if (sizeOrder == null) sizeOrder = getSizeOrder(tb, sheet);
         foreach (var st in sizeOrder)
         {
             if (tb.Symbol.Id != st.Id) { tb.ChangeTypeId(st.Id); document.Regenerate(); }
@@ -248,5 +333,7 @@ foreach (var row in SHEETS)
     placedViewIds.Add(view.Id.Value);
     sb.AppendLine(res); made++;
 }
-sb.AppendLine("sheets made=" + made + " | skipped=" + skipped);
+int leftToPlace = toPlace - made - (skipped - existed);   // sheets with a problem (SKIP lines) are not "left"
+if (PHASE == "place") sb.AppendLine("sheets placed=" + made + " | skipped=" + (skipped - existed) + " | left: " + leftToPlace + (leftToPlace > 0 ? " -> run again" : " -> next: PHASE = \"position\""));
+else sb.AppendLine("sheets made=" + made + " | skipped=" + skipped);
 return sb.ToString();

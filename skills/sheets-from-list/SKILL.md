@@ -125,6 +125,24 @@ Built only when the user gives no list:
   right edge, top `LEGEND_FROM_TOP_MM` (2) below its top edge.
 - A sheet number that already exists is skipped, never overwritten.
 
+### Phases (`PHASE`)
+Each `document.Regenerate()` with large linked models loaded costs tens of
+seconds, so the work can be split into three phases with as few
+regenerates as possible:
+
+| `PHASE` | Does | Time with large links |
+|---|---|---|
+| `place` | makes `MAX_SHEETS_PER_CALL` (1) new sheets: title block, plan and legend viewports with their types, **no layout** | 15–55 s per sheet |
+| `position` | for every sheet in `SHEETS` that exists: changes the title block size only where the view doesn't fit, centres the plan, moves the legend top-right – **no regenerate** (one only if a size changed) | ~0 s |
+| `titles` | sets every plan title line to 1 mm, **one** regenerate, measures each label and sets the line to its length | ~0 s (views cached) |
+| `all` | everything per sheet in one call (default) – fine without large links | |
+
+`place` reports `left: N -> run again` until every sheet is made, then
+`next: PHASE = "position"`; `position` ends with `next: PHASE = "titles"`.
+With large links: run `place` until `left: 0`, then `position`, then
+`titles`. A sheet that timed out was undone completely, so just run
+`place` again.
+
 ## Steps
 
 1. **Connect** – pick the Revit instance; pass the model path as
@@ -133,9 +151,13 @@ Built only when the user gives no list:
    number pattern (defaults after 60 s). No list → build the default
    sheet list, show it, and **wait for the user's OK** before going on.
 3. **Fill** the INPUTS of [scripts/create_sheets.cs](scripts/create_sheets.cs).
+   Large linked models loaded → `PHASE = "place"` (see "Phases"),
+   otherwise `"all"`.
 4. **Dry run** – show the user, per sheet: view, legend, sheet size, and any
    SKIP / WARN lines.
 5. **Apply** with the returned `planId`; quote the bridge's change counts.
+   With phases: repeat `place` until `left: 0`, then run `position`, then
+   `titles`.
 6. **Verify** – the report gives sheet size, view box vs. drawing area, and
    legend per sheet. A view larger than the drawing area is reported, not
    moved or scaled.
@@ -154,10 +176,13 @@ Built only when the user gives no list:
   long title line. `crop_views.cs` handles this: it keeps the label offset,
   re-centres the viewport and fits the title line.
 - With large linked models loaded, placing a plan on a sheet regenerates it
-  with the links: 17–45 s per sheet in testing, and upper floors went past
-  the bridge's ~55 s limit (the call is undone). Make one sheet per call,
-  or unload the links while making sheets and reload them before
-  annotation (which needs them).
+  with the links: 15–55 s per sheet in testing, and upper floors went past
+  the bridge's ~55 s limit (the call is undone). Use the phases: `place`
+  one sheet per call without layout, then `position` and `titles` for all
+  sheets at once. Unloading links through the bridge may fail ("open
+  transaction"), and isn't needed.
+- Plan viewports carry their level in the **Z** of `GetBoxCenter()`. Keep
+  that Z when moving them, and compare only X/Y when checking a position.
 - A plan view can be on only one sheet.
 - Revit adds a revision schedule with some title blocks – expected.
 
@@ -173,3 +198,8 @@ Built only when the user gives no list:
   (`TB 4x2`) and a 765 mm uncropped view → A0 option (`TB 6x3`); title
   lines fitted to the text and labels inside the sheet. Cropping to grids + 2 m
   brought the wide views from 765 to 621 mm.
+- Same model with 5 large links loaded: 16 sheets (2 disciplines × 8
+  levels) from a confirmed default list – `place` one per call (15–55 s
+  each), `position` and `titles` for all 16 in about 0 s each; domestic
+  water on A1, heating (643 mm wide) on the A0 option; legends with
+  `No Title`.
