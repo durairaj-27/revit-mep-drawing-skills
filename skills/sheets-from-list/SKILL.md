@@ -1,6 +1,6 @@
 ---
 name: sheets-from-list
-description: Creates Revit sheets from a sheet list the user gives (text or Excel – sheet number and name), places one plan view per sheet by matching the sheet name to a discipline view, and puts the discipline legend in the top-right corner. Title block, sheet size and viewport types follow the project's existing sheets. Use when asked to create sheets, set up drawing sheets from a list, or place views and legends on sheets.
+description: Creates Revit sheets from a sheet list the user gives (text or Excel – sheet number and name) – it always asks for the list first, and without one proposes a list (one sheet per discipline plan) that the user must confirm – places one plan view per sheet by matching the sheet name to a discipline view, and puts the discipline legend in the top-right corner. Title block, sheet size and viewport types follow the project's existing sheets. Use when asked to create sheets, set up drawing sheets from a list, or place views and legends on sheets.
 ---
 
 # Sheets from a list
@@ -24,13 +24,34 @@ sheets → annotation (`sheet-annotation`)**. It matches the views
 
 | Input | Default if no answer within 60 s (or "default") |
 |---|---|
-| **Sheet list** – number + name, optional view and legend, as text or an Excel file | **none – required. Stop and say so.** |
+| **Sheet list** – number + name, optional view and legend, as text or an Excel file | **a proposed list** (see "Default sheet list") – shown to the user, and used only after they say OK |
 | Title block – `Family : Type`, or just `Family` | **size-based**: the family with most size-named types (`TB 4x2`, …), **A1 if the view fits, else A0** (`SHEET_SIZES_MM`); no such family → the title block on most existing sheets |
 | Reference sheet (only for a fixed `Family : Type`) | an existing sheet with that title block that holds a discipline plan |
 
-Ask in one message and show the defaults. If no answer comes within
-**60 seconds** (where the client supports a timeout) or the user answers
-"default", use the defaults and say so in the report.
+**Always ask for the sheet list first**, in the same message as the other
+inputs, and show the defaults. If no answer comes within **60 seconds**
+(where the client supports a timeout) or the user answers "default", use
+the defaults and say so in the report – except the sheet list: a default
+list is only a proposal. Show it in full and **wait for the user's OK**
+(or their changes) before making any sheet. Sheet numbers and names
+usually come from the project's drawing list, so never make sheets from a
+list the user has not seen.
+
+### Default sheet list
+
+Built only when the user gives no list:
+- One sheet per discipline plan `SV_<level>_<Discipline>` that is not on a
+  sheet yet, for the disciplines the user names (none named → every
+  discipline that has plans). Combined VVS and working views are left out.
+- Name: `<Discipline>, <level name>` (the view's discipline word and the
+  level name exactly as in the model), so the normal view matching finds
+  the view.
+- Number: `<PREFIX><nn>-1<ll>` – `nn` the discipline code (50, 52, 53, 56),
+  `ll` the level's position counted from the lowest level used, from 01
+  (e.g. `V53-101`, `V53-102`, …). `PREFIX` defaults to `V`; ask for the
+  project's pattern in the same message.
+- Show the list as a table (number, name, view) and ask: "Make these
+  sheets?"
 
 ### Sheet list format
 
@@ -108,8 +129,9 @@ Ask in one message and show the defaults. If no answer comes within
 
 1. **Connect** – pick the Revit instance; pass the model path as
    `expectedDocumentPath` on every call.
-2. **Ask** for the sheet list, title block and reference sheet (defaults
-   after 60 s, except the sheet list).
+2. **Ask** for the sheet list (first), title block, reference sheet and
+   number pattern (defaults after 60 s). No list → build the default
+   sheet list, show it, and **wait for the user's OK** before going on.
 3. **Fill** the INPUTS of [scripts/create_sheets.cs](scripts/create_sheets.cs).
 4. **Dry run** – show the user, per sheet: view, legend, sheet size, and any
    SKIP / WARN lines.
