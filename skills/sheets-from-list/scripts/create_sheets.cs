@@ -24,6 +24,7 @@ double LEGEND_FROM_TOP_MM = 2;      // legend box top edge  = title block top ed
 double RIGHT_COLUMN_MM = 205;       // width kept free at the right for legend / schedules / title block text
 double MARGIN_MM = 10;              // margin around the drawing area
 double LABEL_SPACE_MM = 20;         // room kept under the view for its title label
+double LABEL_OFFSET_X_MM = 3;       // title offset Revit gives a new plan viewport; used to move back a title left of its view
 // With large linked models, putting a plan on a sheet regenerates it with the links (17-45 s per sheet in testing),
 // so one call that does everything goes past the bridge's time limit. Then run the phases one after another:
 //   "place"    - create the sheets and put the plan + legend on them, no layout; MAX_SHEETS_PER_CALL per call, re-run until "left: 0"
@@ -181,15 +182,26 @@ if (PHASE == "position" || PHASE == "titles")
 {
     var mine = SHEETS.Select(r => sheets.FirstOrDefault(s => s.SheetNumber == r[0].Trim())).Where(s => s != null).ToList();
     if (PHASE == "titles")
-    {   // title line as long as the title text: shrink every line, one regenerate, measure, set
+    {   // title line as long as the title text: shrink every line, one regenerate, measure, set.
+        // A title left of its viewport box (Revit keeps the title in place when the box shrinks, e.g. after
+        // cropping or hiding linked grids) gets the label offset most of these sheets' plans use, else LABEL_OFFSET_X_MM.
+        // Only these sheets' viewports are read: reading every viewport in a model with big links can take minutes.
+        var planVps = mine.SelectMany(s => s.GetAllViewports()).Select(id => document.GetElement(id) as Viewport).Where(v => !isLegendVp(v)).ToList();
+        double refX = planVps.Select(v => v.LabelOffset.X).Where(x => x >= 0).GroupBy(x => Math.Round(x, 4)).OrderByDescending(g => g.Count()).Select(g => g.Key).DefaultIfEmpty(ft(LABEL_OFFSET_X_MM)).First();
         var fit = new List<Tuple<ViewSheet, Viewport>>();
         foreach (var s in mine) foreach (var id in s.GetAllViewports())
-        { var v = document.GetElement(id) as Viewport; if (!isLegendVp(v)) { v.LabelLineLength = ft(1); fit.Add(Tuple.Create(s, v)); } }
+        {
+            var v = document.GetElement(id) as Viewport; if (isLegendVp(v)) continue;
+            if (v.LabelOffset.X < 0) { sb.AppendLine("TITLE " + s.SheetNumber + ": title was " + mm(-v.LabelOffset.X) + " mm left of the view - moved back"); v.LabelOffset = new XYZ(refX, v.LabelOffset.Y, 0); }
+            v.LabelLineLength = ft(1); fit.Add(Tuple.Create(s, v));
+        }
         document.Regenerate();
         foreach (var f in fit)
         {
             var lab = f.Item2.GetLabelOutline(); f.Item2.LabelLineLength = lab.MaximumPoint.X - lab.MinimumPoint.X;
-            sb.AppendLine("TITLE " + f.Item1.SheetNumber + ": line " + mm(f.Item2.LabelLineLength) + " mm");
+            var tbb = tbOf(f.Item1)?.get_BoundingBox(f.Item1);
+            bool inside = tbb == null || (lab.MinimumPoint.X >= tbb.Min.X && lab.MinimumPoint.X + f.Item2.LabelLineLength <= tbb.Max.X && lab.MinimumPoint.Y >= tbb.Min.Y);
+            sb.AppendLine("TITLE " + f.Item1.SheetNumber + ": line " + mm(f.Item2.LabelLineLength) + " mm" + (inside ? "" : " (WARN: title outside the title block)"));
         }
         sb.AppendLine("title lines fitted=" + fit.Count);
         return sb.ToString();

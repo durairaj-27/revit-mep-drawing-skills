@@ -184,5 +184,7 @@ Re-running after levels are added creates only the missing views.
 - Same model, 19 host grids and two links with 19 grids each: the linked-grid
   filter left 19 host grids and 0 linked grids in the views; the heating
   viewports went from 643 to 621 mm wide (same as the other disciplines).
-  Views already on sheets: re-centre them afterwards (`sheets-from-list`,
-  `PHASE = "position"`), as the box shrinks on one side.
+  Views already on sheets: re-centre them and move their titles back
+  afterwards (`sheets-from-list`, `PHASE = "position"`, then `"titles"`):
+  the box shrinks on one side and the title stays behind, outside the
+  title block.

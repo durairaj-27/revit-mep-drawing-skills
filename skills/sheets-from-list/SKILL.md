@@ -143,7 +143,7 @@ regenerates as possible:
 |---|---|---|
 | `place` | makes `MAX_SHEETS_PER_CALL` (1) new sheets: title block, plan and legend viewports with their types, **no layout** | 15–55 s per sheet |
 | `position` | for every sheet in `SHEETS` that exists: sets the title block to the smallest allowed size the drawing fits (up **or down**), centres the plan, moves the legend top-right – **no regenerate** (one only if a size changed) | ~0 s; ~7 s per sheet that changes size |
-| `titles` | sets every plan title line to 1 mm, **one** regenerate, measures each label and sets the line to its length | ~0 s (views cached) |
+| `titles` | moves a title that sits left of its view back under it (`LABEL_OFFSET_X_MM`), sets every plan title line to 1 mm, **one** regenerate, measures each label and sets the line to its length; warns when a title is outside the title block | ~0 s (views cached); ~15 s for 4 sheets after a restart |
 | `all` | everything per sheet in one call (default) – fine without large links | |
 
 `place` reports `left: N -> run again` until every sheet is made, then
@@ -184,6 +184,13 @@ With large links: run `place` until `left: 0`, then `position`, then
   stays where it was on the sheet while the box shrinks) and leaves the
   long title line. `crop_views.cs` handles this: it keeps the label offset,
   re-centres the viewport and fits the title line.
+- Anything else that makes the viewport box narrower does the same –
+  e.g. hiding linked grids whose heads stuck out past the crop: the box
+  lost 22 mm on the left, the title stayed, and it ended up 19 mm outside
+  the title block. After such a change run `PHASE = "position"`, then
+  `"titles"`: it moves titles left of their view back (to the offset the
+  other plans on these sheets use, else `LABEL_OFFSET_X_MM`) and warns when
+  a title is still outside the title block.
 - With large linked models loaded, placing a plan on a sheet regenerates it
   with the links: 15–55 s per sheet in testing, and upper floors went past
   the bridge's ~55 s limit (the call is undone). Use the phases: `place`
