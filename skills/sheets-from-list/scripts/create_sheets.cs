@@ -19,7 +19,7 @@ var SHEET_SIZES_MM = new List<double[]> { new double[] { 840, 594 }, new double[
 string REFERENCE_SHEET = "";        // only for "Family : Type": sheet to copy title block settings from; "" = automatic
 string VIEW_VP_TYPE = "";           // viewport type for plan views; "" = most used for plans on existing sheets
 string LEGEND_VP_TYPE = "";         // viewport type for legends;    "" = a type with the title off ("No Title"); none -> most used for legends
-double LEGEND_FROM_RIGHT_MM = 200;  // legend box left edge = title block right edge - this
+double LEGEND_FROM_RIGHT_MM = 200;  // legend box left edge = title block right edge - this (wider legends move left to stay on the sheet)
 double LEGEND_FROM_TOP_MM = 2;      // legend box top edge  = title block top edge - this
 double RIGHT_COLUMN_MM = 205;       // width kept free at the right for legend / schedules / title block text
 double MARGIN_MM = 10;              // margin around the drawing area
@@ -150,6 +150,31 @@ Func<FamilyInstance, ViewSheet, List<FamilySymbol>> getSizeOrder = (tb0, sh0) =>
     return order.Count > 0 ? order : sizeTypes;   // no allowed size found: smallest that fits
 };
 Func<Viewport, bool> isLegendVp = v => (document.GetElement(v.ViewId) as View)?.ViewType == ViewType.Legend;
+// size of the drawing on paper: the crop region of a cropped view, so things a linked model draws past the
+// crop (grid heads, datums) don't push the sheet up a size; uncropped -> the viewport box.
+// returns { width, height, how far the viewport box reaches past the crop }
+Func<Viewport, double[]> drawSize = vp0 => {
+    var v = document.GetElement(vp0.ViewId) as View; var o = vp0.GetBoxOutline();
+    double bw = o.MaximumPoint.X - o.MinimumPoint.X, bh = o.MaximumPoint.Y - o.MinimumPoint.Y;
+    if (!v.CropBoxActive) return new[] { bw, bh, 0.0 };
+    var cb = v.CropBox; double w = (cb.Max.X - cb.Min.X) / v.Scale, h = (cb.Max.Y - cb.Min.Y) / v.Scale;
+    return new[] { w, h, Math.Max(0, Math.Max(bw - w, bh - h)) };
+};
+// put the viewport box centre at (cx, cy); keeps the viewport's Z (its level). Not GetProjectionToSheetTransform:
+// in testing it gave points far off the sheet and threw the plan off the sheet.
+Action<Viewport, double, double> centreDrawing = (vp0, cx, cy) => {
+    var c0 = vp0.GetBoxCenter(); vp0.SetBoxCenter(new XYZ(cx, cy, c0.Z));
+};
+// legend top-left corner LEGEND_FROM_RIGHT_MM from the right edge, LEGEND_FROM_TOP_MM below the top edge;
+// a legend wider than that moves left so it stays inside the sheet (same gap at the right as at the top)
+Func<Viewport, BoundingBoxXYZ, string> placeLegend = (lv0, b) => {
+    var lo = lv0.GetBoxOutline(); double lw = lo.MaximumPoint.X - lo.MinimumPoint.X;
+    double left = Math.Min(b.Max.X - ft(LEGEND_FROM_RIGHT_MM), b.Max.X - ft(LEGEND_FROM_TOP_MM) - lw);
+    var target = new XYZ(left, b.Max.Y - ft(LEGEND_FROM_TOP_MM), 0);
+    lv0.SetBoxCenter(lv0.GetBoxCenter() + (target - new XYZ(lo.MinimumPoint.X, lo.MaximumPoint.Y, 0)));
+    return lw > ft(LEGEND_FROM_RIGHT_MM - LEGEND_FROM_TOP_MM) ? " (legend " + mm(lw) + " mm wide - moved left to stay on the sheet)" : "";
+};
+Func<double[], string> overhangNote = d => d[2] > ft(10) ? " (NOTE: something outside the crop reaches " + mm(d[2]) + " mm past the drawing - often grid heads from a linked model)" : "";
 
 // ---- phases "position" and "titles": lay out sheets made with PHASE = "place" ----
 if (PHASE == "position" || PHASE == "titles")
@@ -169,15 +194,15 @@ if (PHASE == "position" || PHASE == "titles")
         sb.AppendLine("title lines fitted=" + fit.Count);
         return sb.ToString();
     }
-    // 1) title block size: from the size estimate, so all sheets share ONE regenerate (each one is slow with big links)
+    // 1) title block size: the smallest allowed size the drawing fits (also goes DOWN a size), from the size
+    //    estimate, so all sheets share ONE regenerate (each one is slow with big links)
     Func<double, double, double, double, bool> fitsWH = (vw, vh, w, h) => vw <= w - ft(RIGHT_COLUMN_MM) - ft(MARGIN_MM) && vh + ft(LABEL_SPACE_MM) <= h - 2 * ft(MARGIN_MM);
     bool resized = false;
     if (sizeTypes != null) foreach (var s in mine)
     {
         var vp = s.GetAllViewports().Select(id => document.GetElement(id) as Viewport).FirstOrDefault(v => !isLegendVp(v)); if (vp == null) continue;
-        var tb = tbOf(s); var o = vp.GetBoxOutline(); var bb = tb.get_BoundingBox(s);
-        double vw = o.MaximumPoint.X - o.MinimumPoint.X, vh = o.MaximumPoint.Y - o.MinimumPoint.Y;
-        if (fitsWH(vw, vh, bb.Max.X - bb.Min.X, bb.Max.Y - bb.Min.Y)) continue;
+        var tb = tbOf(s); var d = drawSize(vp);
+        double vw = d[0], vh = d[1];
         if (sizeOrder == null) sizeOrder = getSizeOrder(tb, s);
         var pick = sizeOrder.FirstOrDefault(t => { var e = estSize(t); return fitsWH(vw, vh, e[0], e[1]); }) ?? sizeOrder.Last();
         if (tb.Symbol.Id != pick.Id) { tb.ChangeTypeId(pick.Id); resized = true; }
@@ -190,20 +215,16 @@ if (PHASE == "position" || PHASE == "titles")
         var vp = onSheet.FirstOrDefault(v => !isLegendVp(v)); var lv = onSheet.FirstOrDefault(isLegendVp);
         if (vp == null) { sb.AppendLine("SKIP " + s.SheetNumber + ": no view on the sheet"); continue; }
         var tb = tbOf(s);
-        var o = vp.GetBoxOutline();
-        double vw = o.MaximumPoint.X - o.MinimumPoint.X, vh = o.MaximumPoint.Y - o.MinimumPoint.Y;
+        var d = drawSize(vp);
+        double vw = d[0], vh = d[1];
         var bb = tb.get_BoundingBox(s); bool fits = fitsWH(vw, vh, bb.Max.X - bb.Min.X, bb.Max.Y - bb.Min.Y);
         double x0 = bb.Min.X + ft(MARGIN_MM), x1 = bb.Max.X - ft(RIGHT_COLUMN_MM), y0 = bb.Min.Y + ft(MARGIN_MM), y1 = bb.Max.Y - ft(MARGIN_MM);
-        var c0 = vp.GetBoxCenter(); // keep Z: plan viewports carry their level in Z
-        vp.SetBoxCenter(new XYZ((x0 + x1) / 2, (y0 + y1) / 2 + ft(LABEL_SPACE_MM) / 2, c0.Z));
+        centreDrawing(vp, (x0 + x1) / 2, (y0 + y1) / 2 + ft(LABEL_SPACE_MM) / 2);
         string res = "POSITIONED " + s.SheetNumber + ": " + tb.Symbol.Name + " " + mm(bb.Max.X - bb.Min.X) + "x" + mm(bb.Max.Y - bb.Min.Y)
-            + " | view " + mm(vw) + "x" + mm(vh) + (fits ? "" : " (WARN: larger than the drawing area)");
+            + " | drawing " + mm(vw) + "x" + mm(vh) + (fits ? "" : " (WARN: larger than the drawing area)") + overhangNote(d);
         if (lv != null)
         {
-            var target = new XYZ(bb.Max.X - ft(LEGEND_FROM_RIGHT_MM), bb.Max.Y - ft(LEGEND_FROM_TOP_MM), 0);
-            var lo = lv.GetBoxOutline();
-            lv.SetBoxCenter(lv.GetBoxCenter() + (target - new XYZ(lo.MinimumPoint.X, lo.MaximumPoint.Y, 0)));
-            res += " | legend top-right";
+            res += " | legend top-right" + placeLegend(lv, bb);
         }
         sb.AppendLine(res);
     }
@@ -290,8 +311,8 @@ foreach (var row in SHEETS)
     var vp = Viewport.Create(document, sheet.Id, view.Id, XYZ.Zero);
     if (viewVpType != null) vp.ChangeTypeId(viewVpType);
     document.Regenerate();
-    var o = vp.GetBoxOutline();
-    double vw = o.MaximumPoint.X - o.MinimumPoint.X, vh = o.MaximumPoint.Y - o.MinimumPoint.Y;
+    var d = drawSize(vp);
+    double vw = d[0], vh = d[1];
     BoundingBoxXYZ bb = null; bool fits = false;
     Func<BoundingBoxXYZ, bool> fitsIn = b => vw <= (b.Max.X - b.Min.X) - ft(RIGHT_COLUMN_MM) - ft(MARGIN_MM)
         && vh + ft(LABEL_SPACE_MM) <= (b.Max.Y - b.Min.Y) - 2 * ft(MARGIN_MM);
@@ -309,7 +330,7 @@ foreach (var row in SHEETS)
 
     double x0 = bb.Min.X + ft(MARGIN_MM), x1 = bb.Max.X - ft(RIGHT_COLUMN_MM), y0 = bb.Min.Y + ft(MARGIN_MM), y1 = bb.Max.Y - ft(MARGIN_MM);
     // centre view + label space in the drawing area (the label sits under the box)
-    vp.SetBoxCenter(new XYZ((x0 + x1) / 2, (y0 + y1) / 2 + ft(LABEL_SPACE_MM) / 2, 0));
+    centreDrawing(vp, (x0 + x1) / 2, (y0 + y1) / 2 + ft(LABEL_SPACE_MM) / 2);
     // title line as long as the title text: shrink it, measure the label, set it
     vp.LabelLineLength = ft(1);
     document.Regenerate();
@@ -317,18 +338,16 @@ foreach (var row in SHEETS)
     vp.LabelLineLength = lab.MaximumPoint.X - lab.MinimumPoint.X;
     string res = "MADE " + tag + tb.Symbol.FamilyName + " : " + tb.Symbol.Name + " " + mm(bb.Max.X - bb.Min.X) + "x" + mm(bb.Max.Y - bb.Min.Y)
         + " | view " + view.Name + " " + mm(vw) + "x" + mm(vh) + " in area " + mm(x1 - x0) + "x" + mm(y1 - y0)
-        + (fits ? "" : " (WARN: larger than the drawing area" + (sizeTypes != null ? " even on the largest size" : "") + " - crop the view or pick a bigger title block)");
+        + (fits ? "" : " (WARN: larger than the drawing area" + (sizeTypes != null ? " even on the largest size" : "") + " - crop the view or pick a bigger title block)")
+        + overhangNote(d);
 
     // --- legend: top-right ---
     if (legend != null)
     {
-        var target = new XYZ(bb.Max.X - ft(LEGEND_FROM_RIGHT_MM), bb.Max.Y - ft(LEGEND_FROM_TOP_MM), 0);
-        var lv = Viewport.Create(document, sheet.Id, legend.Id, target);
+        var lv = Viewport.Create(document, sheet.Id, legend.Id, new XYZ(bb.Max.X - ft(LEGEND_FROM_RIGHT_MM), bb.Max.Y - ft(LEGEND_FROM_TOP_MM), 0));
         if (legendVpType != null) lv.ChangeTypeId(legendVpType);
         document.Regenerate();
-        var lo = lv.GetBoxOutline();
-        lv.SetBoxCenter(lv.GetBoxCenter() + (target - new XYZ(lo.MinimumPoint.X, lo.MaximumPoint.Y, 0)));
-        res += " | legend " + legend.Name;
+        res += " | legend " + legend.Name + placeLegend(lv, bb);
     }
     placedViewIds.Add(view.Id.Value);
     sb.AppendLine(res); made++;

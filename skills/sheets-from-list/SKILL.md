@@ -105,9 +105,16 @@ Built only when the user gives no list:
   - no answer within 60 s – the same, using the family with the most
     size-named types; if the model has none, the title block on most
     existing sheets (with reference-sheet settings).
-- Fit = view box ≤ sheet width − `RIGHT_COLUMN_MM` − `MARGIN_MM` and
-  ≤ sheet height − 2 × `MARGIN_MM`. If even the largest size is too small,
-  the largest is used and the sheet is reported.
+- Fit = drawing width ≤ sheet width − `RIGHT_COLUMN_MM` − `MARGIN_MM` and
+  drawing height + `LABEL_SPACE_MM` ≤ sheet height − 2 × `MARGIN_MM`. If
+  even the largest size is too small, the largest is used and the sheet is
+  reported.
+- **Drawing size = the view's crop region** at the view scale (crop width ÷
+  scale), not the viewport box. Linked models can draw things past the
+  crop (grid heads, datums) that make the viewport box wider: in testing,
+  615 mm plans had a 643 mm box and were wrongly sized up to A0. Such
+  overhang is reported as a NOTE, not used to pick the size. An uncropped
+  view uses its viewport box.
 - Viewport types: plans get the type most used for plan views on existing
   sheets (`VIEW_VP_TYPE`). **Legends get no view title**: a viewport type
   with the title switched off, preferring one named `No Title`
@@ -122,7 +129,9 @@ Built only when the user gives no list:
 - Measure positions from the title block's **bounding box**, not the sheet
   origin: some title block families draw the sheet away from their origin.
 - Legend: box left edge `LEGEND_FROM_RIGHT_MM` (200) from the title block's
-  right edge, top `LEGEND_FROM_TOP_MM` (2) below its top edge.
+  right edge, top `LEGEND_FROM_TOP_MM` (2) below its top edge. A wider
+  legend moves left so its right edge stays `LEGEND_FROM_TOP_MM` inside the
+  sheet (tested: a 221 mm legend ran 21 mm off an A1 sheet before this).
 - A sheet number that already exists is skipped, never overwritten.
 
 ### Phases (`PHASE`)
@@ -133,7 +142,7 @@ regenerates as possible:
 | `PHASE` | Does | Time with large links |
 |---|---|---|
 | `place` | makes `MAX_SHEETS_PER_CALL` (1) new sheets: title block, plan and legend viewports with their types, **no layout** | 15–55 s per sheet |
-| `position` | for every sheet in `SHEETS` that exists: changes the title block size only where the view doesn't fit, centres the plan, moves the legend top-right – **no regenerate** (one only if a size changed) | ~0 s |
+| `position` | for every sheet in `SHEETS` that exists: sets the title block to the smallest allowed size the drawing fits (up **or down**), centres the plan, moves the legend top-right – **no regenerate** (one only if a size changed) | ~0 s; ~7 s per sheet that changes size |
 | `titles` | sets every plan title line to 1 mm, **one** regenerate, measures each label and sets the line to its length | ~0 s (views cached) |
 | `all` | everything per sheet in one call (default) – fine without large links | |
 
@@ -183,6 +192,14 @@ With large links: run `place` until `left: 0`, then `position`, then
   transaction"), and isn't needed.
 - Plan viewports carry their level in the **Z** of `GetBoxCenter()`. Keep
   that Z when moving them, and compare only X/Y when checking a position.
+- Don't position plans with `Viewport.GetProjectionToSheetTransform()`: in
+  testing it gave points far from the viewport and moved the plan off the
+  sheet. Centre the viewport box instead.
+- Changing a title block type replaces its revision schedule graphics:
+  the bridge counts them as deletes and Revit asks the user to Allow.
+- After Revit restarts, the views aren't cached: reading a viewport's box
+  regenerates its view with the links. Check or change about 4 sheets per
+  call, not all at once.
 - A plan view can be on only one sheet.
 - Revit adds a revision schedule with some title blocks – expected.
 
@@ -200,6 +217,7 @@ With large links: run `place` until `left: 0`, then `position`, then
   brought the wide views from 765 to 621 mm.
 - Same model with 5 large links loaded: 16 sheets (2 disciplines × 8
   levels) from a confirmed default list – `place` one per call (15–55 s
-  each), `position` and `titles` for all 16 in about 0 s each; domestic
-  water on A1, heating (643 mm wide) on the A0 option; legends with
-  `No Title`.
+  each), `position` and `titles` for all 16 in about 0 s each; legends
+  with `No Title`. All 16 plans are 615 mm wide (crop) and sit on A1; the
+  heating views' boxes are 643 mm because a linked model draws 28 mm past
+  the crop, which first sent them to A0 until the size check used the crop.
