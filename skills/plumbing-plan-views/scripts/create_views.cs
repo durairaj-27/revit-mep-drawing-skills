@@ -17,6 +17,8 @@ string FOLDER_PARAM = "ViewFolder_CW";
 string SUBFOLDER_PARAM = "ViewSubfolder_CW";
 bool CROP = true;                        // crop new views to grid extents (fallback: model element extents) + margin
 double CROP_MARGIN_MM = 2000;            // model distance around the extents
+bool HIDE_LINKED_GRIDS = true;           // hide grids that come from linked models; the host model's own grids stay
+string LINKED_GRID_FILTER = "Linked grids - hidden";
 // ===========================================
 
 string[] DISC = { "50", "52", "53", "56" };
@@ -103,6 +105,41 @@ if (combScale != null && comb.GetTemplateParameterIds().Contains(combScale.Id) &
 { combNc.Add(combScale.Id); comb.SetNonControlledTemplateParameterIds(combNc); sb.AppendLine("SET " + COMBINED_TEMPLATE + ": View Scale left to each view"); }
 tpl["ALL"] = comb;
 vft["ALL"] = vft["53"];
+
+// ---- linked grids off: a view filter in the sheet-view templates ----
+// The API can't switch off a category inside a link (RevitLinkGraphicsSettings has no category settings),
+// but a host view filter also applies to linked elements. Rule: a grid whose IfcGUID is not one of the host
+// grids' IfcGUIDs comes from a link -> hidden. (Type name is not enough: links often use the host's grid type.)
+if (HIDE_LINKED_GRIDS)
+{
+    var gridCat = new ElementId(BuiltInCategory.OST_Grids);
+    var hostGrids = new FilteredElementCollector(document).OfClass(typeof(Grid)).Cast<Grid>().ToList();
+    var guids = hostGrids.Select(g => g.get_Parameter(BuiltInParameter.IFC_GUID)?.AsString()).Where(s => !string.IsNullOrEmpty(s)).Distinct().ToList();
+    if (hostGrids.Count == 0) sb.AppendLine("WARN host model has no grids of its own - linked grids left visible (they are the only grids)");
+    else
+    {
+        if (guids.Count < hostGrids.Count) sb.AppendLine("WARN " + (hostGrids.Count - guids.Count) + " host grid(s) have no IfcGUID and will be hidden too - tell the user");
+        var rules = guids.Select(s => (FilterRule)ParameterFilterRuleFactory.CreateNotEqualsRule(new ElementId(BuiltInParameter.IFC_GUID), s)).ToList();
+        var ef = new ElementParameterFilter(rules);
+        var gf = new FilteredElementCollector(document).OfClass(typeof(ParameterFilterElement)).Cast<ParameterFilterElement>().FirstOrDefault(f => f.Name == LINKED_GRID_FILTER);
+        if (gf == null) { gf = ParameterFilterElement.Create(document, LINKED_GRID_FILTER, new List<ElementId> { gridCat }, ef); sb.AppendLine("CREATED filter " + LINKED_GRID_FILTER + " (" + guids.Count + " host grids kept)"); }
+        else { gf.SetCategories(new List<ElementId> { gridCat }); gf.SetElementFilter(ef); sb.AppendLine("UPDATED filter " + LINKED_GRID_FILTER + " (" + guids.Count + " host grids kept)"); }
+        var filtersParam = new ElementId(BuiltInParameter.VIS_GRAPHICS_FILTERS);
+        var linkInsts = new FilteredElementCollector(document).OfClass(typeof(RevitLinkInstance)).Cast<RevitLinkInstance>().ToList();
+        foreach (var t in DISC.Select(d => tpl[d]).Concat(new[] { comb }).Distinct())
+        {
+            if (!t.GetFilters().Contains(gf.Id)) t.AddFilter(gf.Id);
+            if (t.GetFilterVisibility(gf.Id)) t.SetFilterVisibility(gf.Id, false);
+            if (t.GetNonControlledTemplateParameterIds().Contains(filtersParam))
+                sb.AppendLine("WARN template " + t.Name + " doesn't control Filters - its views don't get the filter; add it to the views or let the template control Filters");
+            // host filters reach a link only when the link is shown "By host view" (or Custom with host filters)
+            var byLink = linkInsts.Where(li => { try { var o = t.GetLinkOverrides(li.Id); return o != null && (o.LinkVisibilityType == LinkVisibility.ByLinkView
+                || (o.LinkVisibilityType == LinkVisibility.Custom && o.ViewFilterType == LinkVisibility.ByLinkView)); } catch { return false; } }).ToList();
+            if (byLink.Count > 0) sb.AppendLine("WARN template " + t.Name + ": " + byLink.Count + " link(s) use the linked view's settings - the filter doesn't reach them");
+        }
+        sb.AppendLine("SET linked grids off in " + (DISC.Length + 1) + " templates (filter '" + LINKED_GRID_FILTER + "' unticked)");
+    }
+}
 
 // ---- views ----
 var plans = new FilteredElementCollector(document).OfClass(typeof(ViewPlan)).Cast<ViewPlan>().Where(v => !v.IsTemplate).ToList();

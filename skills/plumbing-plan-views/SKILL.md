@@ -1,6 +1,6 @@
 ---
 name: plumbing-plan-views
-description: Creates plumbing (VVS) plan views on every building level of a Revit MEP model – Sewage (50), Drainage (52), Domestic Water (53), Heating (56), a combined VVS view, and one working view per level for the user – each with the right view template, view type and Project Browser folder. Use when asked to set up plumbing/VVS views, create drainage, heating and water plans for all levels, or prepare a new MEP model's views before modelling starts.
+description: Creates plumbing (VVS) plan views on every building level of a Revit MEP model – Sewage (50), Drainage (52), Domestic Water (53), Heating (56), a combined VVS view, and one working view per level for the user – each with the right view template, view type and Project Browser folder, and with grids from linked models turned off. Use when asked to set up plumbing/VVS views, create drainage, heating and water plans for all levels, or prepare a new MEP model's views before modelling starts.
 ---
 
 # Plumbing plan views
@@ -102,6 +102,8 @@ Say in the report which values were defaults.
      `COMBINED_SOURCE`, or the 53 template), sets its folder to `VVS`,
      switches on every filter that is visible in the 50/52/53/56 templates,
      and leaves View Scale to each view (like the discipline templates);
+   - **turns linked grids off** (`HIDE_LINKED_GRIDS`, on by default) – see
+     "Linked grids" below;
    - creates the views, skipping any that already exist;
    - crops each new view to the grid extents + 2 m (fallback: extents of
      pipes/ducts/equipment/walls), hides the crop frame and turns
@@ -114,6 +116,32 @@ Say in the report which values were defaults.
    template and folder / subfolder, read back from the model. Quote the bridge's
    own change counts, not your own.
 7. **Save** – only when the user asks (Revit asks them to Allow).
+
+## Linked grids
+
+The host model has its own grids; linked models (architect, structure, other
+MEP files) usually bring the same grids again. Linked grids double up the
+grid lines and their heads can sit past the crop region, which makes the
+viewport wider on the sheet. So the plan views show only the host's grids:
+
+- One view filter, `Linked grids - hidden` (`LINKED_GRID_FILTER`): category
+  Grids, rule "IfcGUID does not equal …" for every host grid. A grid that
+  passes is not a host grid, so it comes from a link.
+- The filter is added **unticked (hidden)** to the four discipline templates
+  and the combined template, so every view using them – new or existing –
+  gets it. Working views (`DV_Plan_…`, shared with other users) are left
+  alone.
+- Re-running the script updates the filter's rules to the current host
+  grids (needed after grids are added: a new host grid is hidden until then).
+- Why not other rules: the Revit API can't switch off a category inside a
+  link (`RevitLinkGraphicsSettings` has no category settings), and the grid
+  **type name** is not enough – a link often uses the same grid type as the
+  host (tested: one of two links kept its grids). The **workset** rule hid
+  nothing.
+- WARN lines: host model without grids (filter skipped – the linked grids
+  are then the only grids); host grids without an IfcGUID (they'd be hidden
+  too); a template that doesn't control Filters; links shown "By linked
+  view" (host filters don't reach them).
 
 ## Skip rules (safe to re-run)
 
@@ -128,7 +156,8 @@ Re-running after levels are added creates only the missing views.
 ## Never
 
 - Rename or delete existing views or templates (the combined template is
-  only created, or reused by name).
+  only created, or reused by name). The only change to existing templates is
+  adding the linked-grid filter and the combined template's settings above.
 - Set folder/browser parameters on individual views – templates own them.
 - Put project, client or person names into this skill or its scripts.
 
@@ -152,3 +181,8 @@ Re-running after levels are added creates only the missing views.
 - Revit 2026, masked MEP test model: 8 levels × 6 views, 43 created, 5
   existing skipped, Drainage view type created, combined template with 19
   extra filters switched on.
+- Same model, 19 host grids and two links with 19 grids each: the linked-grid
+  filter left 19 host grids and 0 linked grids in the views; the heating
+  viewports went from 643 to 621 mm wide (same as the other disciplines).
+  Views already on sheets: re-centre them afterwards (`sheets-from-list`,
+  `PHASE = "position"`), as the box shrinks on one side.
