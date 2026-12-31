@@ -57,8 +57,8 @@ model only when you ask.
 
 ## Good to know
 
-- Large linked models make some steps slow. Creating sheets can take up to a
-  minute per sheet.
+- Large linked models make some steps slower, so the agent may work through a
+  long sheet list a few sheets at a time.
 - Always check the drawings yourself before you issue them.
 - Not covered yet: ventilation, valve tags, sections, 3D views and schedules.
 
