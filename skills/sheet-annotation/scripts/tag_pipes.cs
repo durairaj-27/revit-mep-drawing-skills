@@ -58,7 +58,14 @@ if (tagType == null) {
 if (tagType == null) return "STOP: no pipe tag type in the model";
 
 // --- pipes in view ---
-var pipes = new FilteredElementCollector(document, view.Id).OfClass(typeof(Autodesk.Revit.DB.Plumbing.Pipe)).Cast<Autodesk.Revit.DB.Plumbing.Pipe>().ToList();
+// Revit can list elements of other floors for a view (seen right after an undone dry run): keep only what lies in the view range
+double zLow = double.NegativeInfinity, zTop = double.PositiveInfinity;
+try { var rg = view.GetViewRange();
+  if (document.GetElement(rg.GetLevelId(PlanViewPlane.ViewDepthPlane)) is Level lvD) zLow = lvD.ProjectElevation + rg.GetOffset(PlanViewPlane.ViewDepthPlane);
+  if (document.GetElement(rg.GetLevelId(PlanViewPlane.TopClipPlane)) is Level lvT) zTop = lvT.ProjectElevation + rg.GetOffset(PlanViewPlane.TopClipPlane); } catch { }
+Func<double, double, bool> inRange = (za, zb) => Math.Max(za, zb) > zLow - 0.01 && Math.Min(za, zb) < zTop + 0.01;
+Func<Element, bool> pipeInRange = e => { var c = (e.Location as LocationCurve)?.Curve; return c != null && inRange(c.GetEndPoint(0).Z, c.GetEndPoint(1).Z); };
+var pipes = new FilteredElementCollector(document, view.Id).OfClass(typeof(Autodesk.Revit.DB.Plumbing.Pipe)).Cast<Autodesk.Revit.DB.Plumbing.Pipe>().Where(p => pipeInRange(p)).ToList();
 var byId = new Dictionary<long, Autodesk.Revit.DB.Plumbing.Pipe>();
 var crv = new Dictionary<long, Curve>(); var sys = new Dictionary<long, string>(); var dia = new Dictionary<long, double>();
 var horiz = new HashSet<long>();

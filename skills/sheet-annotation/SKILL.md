@@ -87,7 +87,13 @@ Show the defaults in one message. Use them if there is no answer within
 
 ### Riser, fixture and equipment tags (`tag_risers_fixtures.cs`)
 - **Risers**: one tag per riser position and system; risers of different
-  systems within `STACK_MM` share one stack.
+  systems within `STACK_MM` share one stack, supply above return. The order
+  is swapped only where the leaders would cross or no free spot is left (e.g.
+  return standing above supply on the plan); the image check shows which.
+- **Riser size**: the tag goes on the pipe piece this plan's cut plane cuts,
+  because a riser can change size between floors.
+- **Upper floors** often need only risers and equipment: leave
+  `FIXTURE_TAG` empty and do not run `tag_pipes.cs`.
 - **Fixtures**: one tag each (only families containing
   `FIXTURE_FAMILY_CONTAINS`), nearest free spot with a straight leader.
 - **Mechanical equipment** (radiators, meters): text **centred above** the
@@ -115,7 +121,8 @@ Show the defaults in one message. Use them if there is no answer within
   windows and stairs as boxes. Only elements the view's cut plane cuts and
   the crop region shows count. Leaders may cross walls, as on a hand-drawn
   plan.
-- Fixture tags keep their text off linked elements. Pipe tags try that first;
+- Riser, fixture and equipment tags accept a wall under the text before a
+  real clash. Pipe tags try to stay off linked elements first;
   if it would push the tag away from its size change, the text may cross a
   wall or door swing (`TEXT_OVER_LINKS`, set it to false to forbid). **Columns stay
   tight against the shaft**, as on a hand-drawn plan: in
@@ -208,11 +215,17 @@ box for tags is wrong, and Revit **centres** the text on the tag head.
   result is lost. Check the Revit status, then resend with a new request id.
   Tagging a full basement plan takes 1–10 s.
 - With large models linked, every redraw of the view can take 20 s or more.
-  `tag_pipes.cs` therefore takes the view template off and hides the links
-  while it works, and puts both back at the end. Do the same in any small
+  The tagging scripts therefore take the view template off and hides the links
+  while they work, and put both back at the end. Do the same in any small
   extra edit, and switch the links only once per call.
 - Do not copy tags to save time: the bridge can refuse it, because copying
   also deletes helper elements that were not in the approved plan.
+- Revit can list pipes of other floors for a plan view, seen right after a
+  dry run was undone (77 pipes became 214). The tagging scripts keep only
+  pipes inside the view range. Without that filter the apply is refused with
+  PLAN_MISMATCH.
+- Reading `TagText` right after creating each tag redraws the model every
+  time: create all tags first, regenerate once, then read the texts.
 - Query mode undoes every change, so a probe that sets a property (e.g. to
   read a free leader end) fails there. Use a dry run instead.
 - A `foreach (var c in list.OrderBy(c => …))` lambda that reuses the loop
@@ -242,7 +255,11 @@ box for tags is wrong, and Revit **centres** the text on the tag head.
     10 of 12 hosts within 500 mm;
   - upper-floor domestic water: 18 riser, 40 fixture and 6 meter tags lined
     up in 18 columns over 9 clusters;
-  - heating: 39 radiator tags, centred with straight leaders.
+  - heating: 39 radiator tags, centred with straight leaders;
+  - upper-floor heating with linked models: 72 riser tags in 36 pairs and 36
+    radiator tags in 2 to 9 s. One overlap in the first image led to the
+    wider search; 4 tags were then moved, no text on text. 7 pairs have
+    return above supply. The fixture part of the script was not run again.
 - Same model with an architecture model linked (walls, doors,
   windows, stairs, plus nested bathroom and kitchen pods; 317 walls and 94
   other elements in the upper-floor view):
