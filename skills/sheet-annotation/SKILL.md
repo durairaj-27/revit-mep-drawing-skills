@@ -34,7 +34,6 @@ sheet's view and checked as they will print.
 | Plan views to tag | the active view |
 | Pipe tag family | the pipe tag used most in the model |
 | Fixture tag family, equipment tag family | the inputs in the script; skip a category if its tag is not loaded |
-| Tag the risers? (ask per plan) | heating on upper floors: no, equipment only; other plans: yes |
 | Stack order of systems (top row first) | `SYSTEM_ORDER` in the script (e.g. `VF, VR` for heating, `BK, BV, BC` for domestic water) |
 | Replace existing tags in the view? | no: already tagged elements are skipped |
 
@@ -93,9 +92,6 @@ Show the defaults in one message. Use them if there is no answer within
   return standing above supply on the plan); the image check shows which.
 - **Riser size**: the tag goes on the pipe piece this plan's cut plane cuts,
   because a riser can change size between floors.
-- **Heating on upper floors**: equipment tags only. Set `RISER_TAG` and
-  `FIXTURE_TAG` to "" and do not run `tag_pipes.cs`, unless the user asks
-  for riser tags on that plan.
 - **Fixtures**: one tag each (only families containing
   `FIXTURE_FAMILY_CONTAINS`), nearest free spot with a straight leader.
 - **Mechanical equipment** (radiators, meters): text **centred above** the
@@ -262,7 +258,6 @@ box for tags is wrong, and Revit **centres** the text on the tag head.
     radiator tags in 2 to 9 s. One overlap in the first image led to the
     wider search; 4 tags were then moved, no text on text. 7 pairs have
     return above supply. The fixture part of the script was not run again.
-    The riser tags were removed afterwards: not wanted on that plan.
 - Same model with an architecture model linked (walls, doors,
   windows, stairs, plus nested bathroom and kitchen pods; 317 walls and 94
   other elements in the upper-floor view):
