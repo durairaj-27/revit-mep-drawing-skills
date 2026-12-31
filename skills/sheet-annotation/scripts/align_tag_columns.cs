@@ -62,8 +62,15 @@ foreach (var e in new FilteredElementCollector(document, view.Id).WherePasses(an
   if (e is IndependentTag it) { var h = it.TagHeadPosition; double ew = halfW(it.TagText), eh = TEXT_H_MM * k / 2; boxes.Add(new[] { pu(h) - ew, pv(h) - eh, pu(h) + ew, pv(h) + eh }); }
   else addBB(e.get_BoundingBox(view));
 }
+// Revit can list elements of other floors for a view right after a change: only what lies in the view range is an obstacle
+double zLow = double.NegativeInfinity, zTop = double.PositiveInfinity; int nOther = 0;
+try { var rg = view.GetViewRange();
+  if (document.GetElement(rg.GetLevelId(PlanViewPlane.ViewDepthPlane)) is Level lvD) zLow = lvD.ProjectElevation + rg.GetOffset(PlanViewPlane.ViewDepthPlane);
+  if (document.GetElement(rg.GetLevelId(PlanViewPlane.TopClipPlane)) is Level lvT) zTop = lvT.ProjectElevation + rg.GetOffset(PlanViewPlane.TopClipPlane); } catch { }
+Func<double, double, bool> inRange = (za, zb) => { bool ok = Math.Max(za, zb) > zLow - 0.01 && Math.Min(za, zb) < zTop + 0.01; if (!ok) nOther++; return ok; };
 foreach (var bic in new[] { BuiltInCategory.OST_MechanicalEquipment, BuiltInCategory.OST_PlumbingFixtures, BuiltInCategory.OST_PipeAccessory })
-  foreach (var e in new FilteredElementCollector(document, view.Id).OfCategory(bic).WhereElementIsNotElementType().ToElements()) addBB(e.get_BoundingBox(view));
+  foreach (var e in new FilteredElementCollector(document, view.Id).OfCategory(bic).WhereElementIsNotElementType().ToElements()) {
+    var mb = e.get_BoundingBox(null); if (mb == null || inRange(mb.Min.Z, mb.Max.Z)) addBB(e.get_BoundingBox(view)); }
 foreach (Grid gr in new FilteredElementCollector(document, view.Id).OfClass(typeof(Grid)).Cast<Grid>()) {
   try { foreach (var gc in gr.GetCurvesInView(DatumExtentType.ViewSpecific, view))
     foreach (var ep in new[] { gc.GetEndPoint(0), gc.GetEndPoint(1) }) {
@@ -72,7 +79,7 @@ foreach (Grid gr in new FilteredElementCollector(document, view.Id).OfClass(type
 }
 foreach (var p in new FilteredElementCollector(document, view.Id).OfClass(typeof(Autodesk.Revit.DB.Plumbing.Pipe)).Cast<Autodesk.Revit.DB.Plumbing.Pipe>()) {
   var c = (p.Location as LocationCurve)?.Curve; if (c == null) continue; var a = c.GetEndPoint(0); var b = c.GetEndPoint(1);
-  if (Math.Abs((b - a).Z) < 0.9 * c.Length) segs.Add(new[] { pu(a), pv(a), pu(b), pv(b) });
+  if (inRange(a.Z, b.Z) && Math.Abs((b - a).Z) < 0.9 * c.Length) segs.Add(new[] { pu(a), pv(a), pu(b), pv(b) });
 }
 Func<double[], double[], bool> boxHit = (a, b) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
 Func<double[], double[], bool> segHit = (r, s) => {
@@ -204,6 +211,6 @@ view.SetCategoryHidden(linkCat, linksWereHidden); view.ViewTemplateId = oldTempl
 var sb = new System.Text.StringBuilder();
 sb.AppendLine("View: " + view.Name + " 1:" + view.Scale);
 sb.AppendLine(linkReport);
-sb.AppendLine("tags moved: " + nMoved + " | clusters: " + clusters.Count + " (sizes " + string.Join(",", clusters.Select(c => c.Count)) + ") | columns: " + nCols + " | columns with a clash: " + nClash + " | columns over linked walls/doors (allowed): " + nOnLink);
+sb.AppendLine("tags moved: " + nMoved + " | clusters: " + clusters.Count + " (sizes " + string.Join(",", clusters.Select(c => c.Count)) + ") | columns: " + nCols + " | columns with a clash: " + nClash + " | columns over linked walls/doors (allowed): " + nOnLink + " | elements of other floors ignored: " + nOther);
 foreach (var s in notes.Take(20)) sb.AppendLine("  check by eye: " + s);
 return sb.ToString();
