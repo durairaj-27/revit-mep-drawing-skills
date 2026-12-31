@@ -234,7 +234,10 @@ box for tags is wrong, and Revit **centres** the text on the tag head.
 - Revit can list pipes of other floors for a plan view, seen right after a
   dry run was undone (77 pipes became 214). The tagging scripts keep only
   pipes inside the view range. Without that filter the apply is refused with
-  PLAN_MISMATCH.
+  PLAN_MISMATCH. `align_tag_columns.cs` has the same filter and reports how
+  many elements it ignored.
+- If columns of the same room type come out differently right after tagging,
+  run `align_tag_columns.cs` once more: it only moves tags.
 - Reading `TagText` right after creating each tag redraws the model every
   time: create all tags first, regenerate once, then read the texts.
 - Query mode undoes every change, so a probe that sets a property (e.g. to
@@ -282,9 +285,14 @@ box for tags is wrong, and Revit **centres** the text on the tag head.
     wider search; 4 tags were then moved, no text on text. 7 pairs have
     return above supply.
   - after the last changes the scripts were compiled against the Revit API;
-    `tag_pipes.cs` ran for real in its final form. The fixture and meter part
-    of `tag_risers_fixtures.cs` only ran as a dry run, and the per-family
-    offset in the scripts was not run after it was added.
+    `tag_pipes.cs` ran for real in its final form. So did the fixture and
+    meter part of `tag_risers_fixtures.cs`: on the upper-floor domestic water
+    plan it placed 40 fixture and 6 meter tags in one call (5 s).
+    `align_tag_columns.cs` then made 18 columns with level shoulders, but
+    placed some columns differently in equal bathrooms. A second run, with
+    the view range filter added, moved 12 tags and made them equal; no text
+    on text. That run ignored 0 elements, so the filter is a precaution and
+    the cause of the first result is not proven.
 - Same model with an architecture model linked (walls, doors,
   windows, stairs, plus nested bathroom and kitchen pods; 317 walls and 94
   other elements in the upper-floor view):
