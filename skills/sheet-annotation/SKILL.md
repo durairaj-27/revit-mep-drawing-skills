@@ -25,7 +25,7 @@ sheet's view and checked as they will print.
   mechanical equipment tags). The script inputs name them; the names in the
   scripts are examples.
 - For the image check: the bridge can export images, and the agent can crop
-  and read a PNG (e.g. with Pillow).
+  and read a PNG (e.g. with Pillow, or System.Drawing in PowerShell).
 
 ## Ask the user
 
@@ -56,25 +56,32 @@ Show the defaults in one message. Use them if there is no answer within
 
 ### Pipe tags (`tag_pipes.cs`)
 - **Size zone**: connected pipes of one system and one size, through
-  fittings and accessories. Each zone gets **one** tag. A branch that keeps
-  the size is not tagged again. Zones shorter than `MIN_ZONE_MM` are skipped.
+  fittings and accessories. Each zone gets **one** tag. Zones shorter than
+  `MIN_ZONE_MM` are skipped.
+- **Every branch is tagged**: a branch that leaves a tee in the same size is a
+  zone of its own from `BRANCH_MIN_MM` (0 = tag size changes only).
+- **Main pipes** (`MAIN_FROM_MM` and larger) get a tag only where a full
+  supply/return stack fits; the others are skipped and listed in the report.
 - **Size change**: a reducer, or a smaller branch leaving a tee (that is a
   change for the branch, not for the main that runs on).
 - **Position**: on the new size, `NEAR_CHANGE_MM` from the change, tried in
   order (300, 200, 400, 150, 450, 100, 500 mm). Only when no spot in that
   band is free does the tag move further along the pipe; the report lists
-  every tag further than 500 mm.
+  every tag further than 500 mm. A stack further along beats two lone tags at
+  the change.
 - **Stacks**: pipes of other systems running parallel within `PAIR_MM` share
   one stack (at most `MAX_STACK` lines), each line with its own leader. Rows
   read top-down in `SYSTEM_ORDER` (e.g. VF above VR, BK–BV–BC) **always**.
   Positions that keep that order are tried everywhere before any other order.
-- **Pipes running up/down the sheet**: text beside the pipes, straight level
-  leaders; past the pipe ends the leader bends once into its row.
+- **Pipes running up/down the sheet**: text beside the pipe it names, straight
+  level leaders. Never past the pipe end: that leader starts at the joint and
+  runs over the main (`PAST_ENDS = true` allows it as a last resort).
 - **Pipes running across**: rows above or below. The leader of the row nearest
   the pipes is the one nearest the text, so leaders never cross whatever the
   order of the pipes.
 - **Free space**: no text on other text, tags, equipment, fixtures,
-  accessories, risers, grid bubbles or pipes; no leader through text. If a
+  accessories, risers, grid bubbles or pipes; no leader through text or
+  across another leader. If a
   zone has no free spot, a retry pass allows longer leaders, more positions
   and shorter host pipes.
 
@@ -108,7 +115,9 @@ Show the defaults in one message. Use them if there is no answer within
   windows and stairs as boxes. Only elements the view's cut plane cuts and
   the crop region shows count. Leaders may cross walls, as on a hand-drawn
   plan.
-- Pipe and fixture tags keep their text off linked elements. **Columns stay
+- Fixture tags keep their text off linked elements. Pipe tags try that first;
+  if it would push the tag away from its size change, the text may cross a
+  wall or door swing (`TEXT_OVER_LINKS`, set it to false to forbid). **Columns stay
   tight against the shaft**, as on a hand-drawn plan: in
   `align_tag_columns.cs` a linked wall under the text is only a small cost
   (`LINK_COST`). A column moves out at most `ELBOW_EXTRA_MM` (6 mm) and
@@ -129,18 +138,19 @@ Show the defaults in one message. Use them if there is no answer within
 4. **Fill** the script INPUTS: `VIEW_NAME`, tag names, `SYSTEM_ORDER`. Set
    `MAX_TAGS` high (e.g. 200) when you dry-run first; otherwise keep it at
    44 so one call stays under the 50-change limit.
-5. **Replace existing tags** (only if the user wants it): put the delete
-   before the script in the same call, e.g. delete every tag of the pipe tag
-   family in that view. Then old and new tags are one undo step. Deletes need
-   the user's approval in Revit.
+5. **Replace existing tags** (only if the user wants it): `REPLACE_TAGS =
+   true` in `tag_pipes.cs` deletes this tag type's tags in the view, also ones
+   moved by hand, and places new ones in one undo step. Deletes need the
+   user's approval in Revit.
 6. **Dry run** and tell the user what it would do: tags added and deleted,
    stacks, tags further than 500 mm, "check by eye" lines.
 7. **Apply** with the `planId` and a new request id; quote the bridge's
    change counts and the undo name.
 8. **Check the image**: run `check_tags_image.cs` (mode modify, no
    transaction), crop the PNG into tiles and read each one. Look for text on
-   text, leaders through text, crossing leaders, text on grid bubbles, and
-   stacks out of order. Fix the inputs and run again if needed.
+   text, leaders through text, crossing leaders, text on grid bubbles, tags
+   outside the building, branches or radiators without a tag, and stacks out
+   of order. Fix the inputs and run again if needed.
 9. **Columns**: for riser, fixture and equipment tags run
    `align_tag_columns.cs` (dry run, apply), then check the image again.
 10. **Save** only when the user asks.
@@ -196,7 +206,13 @@ box for tags is wrong, and Revit **centres** the text on the tag head.
   before sending again.
 - A call that runs longer than about 60 s reports "still running" and its
   result is lost. Check the Revit status, then resend with a new request id.
-  Tagging a full basement plan takes 10–15 s.
+  Tagging a full basement plan takes 1–10 s.
+- With large models linked, every redraw of the view can take 20 s or more.
+  `tag_pipes.cs` therefore takes the view template off and hides the links
+  while it works, and puts both back at the end. Do the same in any small
+  extra edit, and switch the links only once per call.
+- Do not copy tags to save time: the bridge can refuse it, because copying
+  also deletes helper elements that were not in the approved plan.
 - Query mode undoes every change, so a probe that sets a property (e.g. to
   read a free leader end) fails there. Use a dry run instead.
 - A `foreach (var c in list.OrderBy(c => …))` lambda that reuses the loop
@@ -217,8 +233,9 @@ box for tags is wrong, and Revit **centres** the text on the tag head.
 ## Tested with
 
 - Revit 2026, masked MEP test model, 1:100 plans:
-  - heating basement: 82 pipe tags in 41 stacks, every stack VF above VR,
-    35 of 39 hosts within 500 mm of the size change, no clashes in the image;
+  - heating basement with linked models: 84 pipe tags in 42 pairs, VF above
+    VR, every branch tagged, one main size skipped, no text on text in the
+    image. The final rules were checked read-only: they plan the same 84 tags;
   - domestic water basement: 39 pipe tags in 14 stacks, all BK–BV–BC,
     10 of 12 hosts within 500 mm;
   - upper-floor domestic water: 18 riser, 40 fixture and 6 meter tags lined

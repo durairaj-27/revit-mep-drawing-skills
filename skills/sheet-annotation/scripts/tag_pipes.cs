@@ -26,9 +26,14 @@ string[] SYSTEM_ORDER = { "VF", "VR", "BK", "BV", "BC" }; // stack rows read top
 double[] NEAR_CHANGE_MM = { 300, 200, 400, 150, 450, 100, 500 }; // model mm from the size change (reducer) along the new size: tag positions tried in this order
 bool AVOID_PIPES = true;   // keep tag text off other pipes
 bool AVOID_LINKS = true;   // keep tag text off linked walls, columns, doors, windows, stairs (architecture/structure links)
+double MAIN_FROM_MM = 28;    // main pipes: outside diameter from this size get a tag only where a full supply/return stack fits beside the pipe, else they are skipped and listed (0 = never skip)
+double BRANCH_MIN_MM = 1500; // a branch that leaves a tee in the SAME size gets its own tag from this length (0 = only tag size changes)
+bool REPLACE_TAGS = false;   // true = redo the view: delete its tags of this tag type first (also ones moved by hand, so ask the user)
+bool PAST_ENDS = false;      // true = last resort: put a stack past the end of a short pipe, with bent leaders back to it (they run over the joint and the neighbouring pipes)
+bool TEXT_OVER_LINKS = true; // a spot near the size change with text over a linked wall beats a clear spot far away; false = never over linked elements
 BuiltInCategory[] LINK_CATEGORIES = { BuiltInCategory.OST_Walls, BuiltInCategory.OST_Columns, BuiltInCategory.OST_StructuralColumns,
   BuiltInCategory.OST_Doors, BuiltInCategory.OST_Windows, BuiltInCategory.OST_Stairs }; // linked categories that are obstacles
-int MAX_TAGS = 44;         // per call: >50 changes need a plan (dry run first, then e.g. 200). Re-run until "left: 0".
+int MAX_TAGS = 44;         // per call: >50 changes need a plan (dry run first, then e.g. 200). Usually 82 tags take 1 s; if Revit needs ~2 s per tag, use 20. Re-run until "left: 0".
 double TIME_LIMIT_S = 35;  // per call: stop placing after this many seconds (re-run continues where it stopped)
 // ==================
 var t0 = DateTime.Now; Func<double> secs = () => (DateTime.Now - t0).TotalSeconds; // Stopwatch reads 0 inside the bridge
@@ -67,12 +72,14 @@ foreach (var p in pipes) {
 Func<long, XYZ> dir2 = id => { var d = crv[id].GetEndPoint(1) - crv[id].GetEndPoint(0); return new XYZ(d.X, d.Y, 0).Normalize(); };
 Func<long, XYZ> dir3 = id => (crv[id].GetEndPoint(1) - crv[id].GetEndPoint(0)).Normalize();
 Func<long, string> label = id => sys[id] + "-ø" + Math.Round((byId[id].get_Parameter(BuiltInParameter.RBS_PIPE_OUTER_DIAMETER)?.AsDouble() ?? dia[id]) * ft);
+Func<long, double> odMm = id => Math.Round((byId[id].get_Parameter(BuiltInParameter.RBS_PIPE_OUTER_DIAMETER)?.AsDouble() ?? dia[id]) * ft);
 Func<long, int> sysRank = id => { int ix = Array.IndexOf(SYSTEM_ORDER, sys[id]); return ix < 0 ? SYSTEM_ORDER.Length : ix; };
 
 // --- size zones: join connected pipes of the same system and size, in any direction ---
 var parent = new Dictionary<long, long>(); foreach (var id in crv.Keys) parent[id] = id;
 Func<long, long> find = x => { while (parent[x] != x) { parent[x] = parent[parent[x]]; x = parent[x]; } return x; };
 var boundary = new HashSet<long>(); // pipes next to a size change of the same system
+var sameSizeBranch = new HashSet<long>();
 var changeAt = new List<Tuple<long, XYZ>>(); // (pipe, its connector at a size change) - a pipe can have one at each end
 foreach (var p in pipes) {
   long a = p.Id.Value; if (!crv.ContainsKey(a)) continue;
@@ -96,7 +103,10 @@ foreach (var p in pipes) {
       Func<long, bool> differs = b => Math.Abs(dia[a] - dia[b]) > 0.002;
       var runOn = same.Where(b => dir3(a).CrossProduct(dir3(b)).GetLength() < 0.05).ToList();
       if (runOn.Count > 0 ? runOn.Any(differs) : same.Any(differs)) { boundary.Add(a); changeAt.Add(Tuple.Create(a, c.Origin)); }
-      foreach (var b in same) { if (differs(b)) continue; var ra = find(a); var rb = find(b); if (ra != rb) parent[ra] = rb; }
+      // at a tee the pipe that does not run on is the branch: in the same size it is a zone of its own, starting at the tee
+      bool tee = BRANCH_MIN_MM > 0 && same.Count > 1;
+      if (tee && runOn.Count == 0 && !same.Any(differs)) { sameSizeBranch.Add(a); changeAt.Add(Tuple.Create(a, c.Origin)); }
+      foreach (var b in same) { if (differs(b) || (tee && !runOn.Contains(b))) continue; var ra = find(a); var rb = find(b); if (ra != rb) parent[ra] = rb; }
     }
   }
 }
@@ -114,7 +124,10 @@ Action<BoundingBoxXYZ, List<double[]>> addBB = (bb, list) => {
 };
 var annFilter = new LogicalOrFilter(new List<ElementFilter> { new ElementClassFilter(typeof(IndependentTag)), new ElementClassFilter(typeof(SpatialElementTag)), new ElementClassFilter(typeof(TextNote)) });
 var taggedPipes = new HashSet<long>();
+var oldTags = REPLACE_TAGS ? new FilteredElementCollector(document, view.Id).OfClass(typeof(IndependentTag)).Where(t => t.GetTypeId() == tagType.Id).Select(t => t.Id).ToList() : new List<ElementId>();
+var oldSet = new HashSet<ElementId>(oldTags);
 foreach (var e in new FilteredElementCollector(document, view.Id).WherePasses(annFilter).ToElements()) {
+  if (oldSet.Contains(e.Id)) continue;
   var bb = e.get_BoundingBox(view); addBB(bb, boxes); addBB(bb, texts);
   if (e is IndependentTag it) {
     foreach (var i in it.GetTaggedLocalElementIds()) taggedPipes.Add(i.Value);
@@ -195,35 +208,31 @@ if (AVOID_LINKS) {
   }
 }
 string linkReport = linkNames.Count == 0 ? "linked models: none visible" : "linked models: " + string.Join(", ", linkNames.Distinct()) + " (" + nLinkWalls + " walls, " + nLinkOther + " other elements as obstacles)";
-Func<double[], bool> free = r => !boxes.Any(b => boxHit(r, b)) && (!AVOID_PIPES || !segs.Any(s => segHit(r, s))) && linkHits(r) == 0;
-Func<List<double[]>, bool> leadersFree = L => L.All(s => !texts.Any(b => segHit(b, s)));
+bool overLinks = false; int nOver = 0; // overLinks: text may cross linked elements (retry pass only)
+Func<double[], bool> free = r => !boxes.Any(b => boxHit(r, b)) && (!AVOID_PIPES || !segs.Any(s => segHit(r, s))) && (overLinks || linkHits(r) == 0);
+var leads = new List<double[]>(); // leaders are horizontal or vertical: a thin box around one finds the others that cross it
+Func<double[], double[]> thin = s => new[] { Math.Min(s[0], s[2]) - 1e-3, Math.Min(s[1], s[3]) - 1e-3, Math.Max(s[0], s[2]) + 1e-3, Math.Max(s[1], s[3]) + 1e-3 };
+Func<List<double[]>, bool> leadersFree = L => L.All(s => !texts.Any(b => segHit(b, s)) && !leads.Any(o => segHit(thin(s), o)));
 
 // --- helpers to create tags ---
 Func<double, double, XYZ, XYZ> at = (u, v, refp) => refp + R * (u - pu(refp)) + U * (v - pv(refp)); // (u,v) at refp's height
 var made = new List<Tuple<long, XYZ>>(); // (pipe, leader point) of every tag made - for the distance report
 var queue = new List<Tuple<long, XYZ, XYZ, XYZ>>(); // tags to make: pipe, leader point, text position, elbow
 Action<long, XYZ, XYZ, XYZ> mk = (id, on, head, elbow) => { made.Add(Tuple.Create(id, on)); queue.Add(Tuple.Create(id, on, head, elbow)); };
-// Every IndependentTag.Create regenerates the model (~2 s with large links loaded), a copy of many tags only once.
-// So: create one tag, copy it (1, 2, 4, 8 ...), then point each copy at its own pipe and move it. Those steps are free.
+// Tags are made at the end, one by one. Don't copy tags to save time: copying makes and deletes helper elements,
+// and a bridge that checks deletions then refuses the change.
 Action makeTags = () => {
-  if (queue.Count == 0) return;
-  var q0 = queue[0];
-  var first = IndependentTag.Create(document, tagType.Id, view.Id, new Reference(byId[q0.Item1]), true, TagOrientation.Horizontal, q0.Item2);
-  first.LeaderEndCondition = LeaderEndCondition.Attached;
-  var ids = new List<ElementId> { first.Id };
-  while (ids.Count < queue.Count)
-    ids.AddRange(ElementTransformUtils.CopyElements(view, ids.Take(queue.Count - ids.Count).ToList(), view, Transform.Identity, new CopyPasteOptions()));
-  for (int i = 0; i < queue.Count; i++) {
-    var tag = (IndependentTag)document.GetElement(ids[i]); var q = queue[i];
-    if (q.Item1 != q0.Item1) { var old = tag.GetTaggedReferences().ToList(); tag.AddReferences(new List<Reference> { new Reference(byId[q.Item1]) }); tag.RemoveReferences(old); }
+  foreach (var q in queue) {
+    var tag = IndependentTag.Create(document, tagType.Id, view.Id, new Reference(byId[q.Item1]), true, TagOrientation.Horizontal, q.Item2);
+    tag.LeaderEndCondition = LeaderEndCondition.Attached;
     tag.TagHeadPosition = q.Item3 - U * (ATTACH_DY_MM * k);
     if (q.Item4 != null) { try { tag.SetLeaderElbow(tag.GetTaggedReferences().First(), q.Item4); } catch { } }
   }
 };
-Action<double[], List<double[]>> commit = (rect, lead) => { boxes.Add(rect); texts.Add(rect); segs.AddRange(lead); };
+Action<double[], List<double[]>> commit = (rect, lead) => { if (overLinks && linkHits(rect) > 0) nOver++; boxes.Add(rect); texts.Add(rect); segs.AddRange(lead); leads.AddRange(lead); };
 double g = GAP_MM * k, hh = TEXT_H_MM * k / 2, step = (TEXT_H_MM + 0.8) * k;
 var ts = new[] { 0.5, 0.35, 0.65, 0.2, 0.8 };
-var LDS = new[] { LEADER_MM }; var SHS = new[] { SHOULDER_MM }; bool wide = false; bool nearOnly = false; // widened in the retry pass; nearOnly = retry tries near-change spots first
+var LDS = new[] { LEADER_MM }; var SHS = new[] { SHOULDER_MM }; bool wide = false; bool nearOnly = false; bool pastEnds = false; // widened in the retry pass; nearOnly = retry tries near-change spots first
 
 // positions (curve parameter 0..1) on a host pipe: next to its size change first (NEAR_CHANGE_MM), then the general ones
 var zoneChg = zones.ToDictionary(z => z.Key, z => new List<XYZ>()); foreach (var ca in changeAt) zoneChg[find(ca.Item1)].Add(ca.Item2);
@@ -239,10 +248,17 @@ Func<long, List<double>> nearTs = host => { // the zone's size change may sit on
   return res;
 };
 // one tag on one pipe
+// further along the pipe, but still as near to the size change as there is room
+Func<long, List<double>> farTs = host => {
+  var res = new List<double>(); var chg = zoneChg[find(host)]; if (!wide || chg.Count == 0) return res;
+  var c = crv[host]; double L = c.Length, m0 = chg.Min(q => plan(q, c.GetEndPoint(0))), m1 = chg.Min(q => plan(q, c.GetEndPoint(1))), m = Math.Min(m0, m1);
+  for (double mm = 600; mm <= 4000; mm += 100) { double along = mm / ft - m; if (along < 30 / ft || along >= L) continue; res.Add(m0 <= m1 ? along / L : 1 - along / L); }
+  return res;
+};
 Func<long, bool> trySingle = host => {
   var c = crv[host]; string txt = label(host); double hw = txt.Length * CHAR_MM * k / 2;
   var d = dir2(host); bool alongV = Math.Abs(d.DotProduct(U)) > Math.Abs(d.DotProduct(R));
-  var near = nearTs(host); var tlist = near.Count > 0 && (!wide || nearOnly) ? near : near.Concat(ts).ToList();
+  var near = nearTs(host); var tlist = near.Count > 0 && (!wide || nearOnly) ? near : near.Concat(farTs(host)).Concat(ts).ToList();
   foreach (var t in tlist) {
     XYZ pm = c.Evaluate(t, true); double cu = pu(pm), cv = pv(pm);
     if (alongV) {
@@ -282,7 +298,7 @@ Func<List<long>, bool, bool> tryGroupAt = (grp, strictOrder) => {
   Func<long, double, double> clampV = (id, v) => { double a0 = pv(crv[id].GetEndPoint(0)), a1 = pv(crv[id].GetEndPoint(1)), m = Math.Min(0.05, Math.Abs(a1 - a0) / 4);
     return Math.Max(Math.Min(a0, a1) + m, Math.Min(Math.Max(a0, a1) - m, v)); };
   var nearG = nearTs(a).Where(t => t >= lo && t <= hi).ToList();
-  var tlist = nearTs(a).Count > 0 && (!wide || nearOnly) ? nearG : nearG.Concat(ts.Select(t => lo + t * (hi - lo))).ToList();
+  var tlist = nearTs(a).Count > 0 && (!wide || nearOnly) ? nearG : nearG.Concat(farTs(a).Where(t => t >= lo && t <= hi)).Concat(ts.Select(t => lo + t * (hi - lo))).ToList();
   var nearSet = new HashSet<double>(nearG); var chgA = zoneChg[find(a)];
   foreach (var tq in tlist) {
     XYZ pa = c.Evaluate(tq, true);
@@ -301,7 +317,7 @@ Func<List<long>, bool, bool> tryGroupAt = (grp, strictOrder) => {
         var cp = chgA.OrderBy(q => plan(q, pa)).First(); away = Math.Sign(pv(pa) - pv(cp)); if (away == 0) away = 1;
         mids[0] = pv(pa) + away * (n - 1) / 2.0 * step;
       }
-      if (wide) { // short pipes between other pipes: stack beyond the pipe ends, bent leaders reach back
+      if (wide && pastEnds) { // short pipes between other pipes: stack beyond the pipe ends, bent leaders reach back
         double vlo = grp.Min(id => Math.Min(pv(crv[id].GetEndPoint(0)), pv(crv[id].GetEndPoint(1))));
         double vhi = grp.Max(id => Math.Max(pv(crv[id].GetEndPoint(0)), pv(crv[id].GetEndPoint(1))));
         double half = (n - 1) / 2.0 * step + hh + g + 0.5 * k;
@@ -321,7 +337,8 @@ Func<List<long>, bool, bool> tryGroupAt = (grp, strictOrder) => {
         if (strictOrder && !ord.SequenceEqual(order)) continue;
         var rows = new double[n]; for (int r = 0; r < n; r++) rows[ord[r]] = mid + ((n - 1) / 2.0 - r) * step;
         var ve = Enumerable.Range(0, n).Select(j => clampV(grp[j], rows[j])).ToArray(); // leader end on each pipe
-        if (mi == 0 && nearT && chgA.Min(q => plan(q, at(us[0], ve[0], pts[0]))) * ft > NEAR_CHANGE_MM.Max() + 20) continue; // host leader drifted past the near-change band
+        if (!pastEnds && Enumerable.Range(0, n).Any(j => Math.Abs(ve[j] - rows[j]) > 1e-6)) continue; // every row beside its own pipe: straight leaders that stay off the joint
+        if (nearT && Enumerable.Range(0, n).Min(j => zoneChg[find(grp[j])].Select(q => plan(q, at(us[j], ve[j], pts[j]))).DefaultIfEmpty(1e9).Min()) * ft > NEAR_CHANGE_MM.Max() + 20) continue; // the nearest row of the stack within 500 mm of its change
         var rect = new[] { hu - hw - g, mid - (n - 1) / 2.0 * step - hh - g, hu + hw + g, mid + (n - 1) / 2.0 * step + hh + g };
         var lead = new List<double[]>(); // square leaders: along the pipe to the row, then across into the text
         for (int j = 0; j < n; j++) {
@@ -365,7 +382,7 @@ var eligible = new List<long>(); int nShort = 0, nDone = 0;
 foreach (var z in zones) {
   if (z.Value.Any(i => taggedPipes.Contains(i))) { nDone++; continue; }
   var hz = z.Value.Where(i => horiz.Contains(i)).ToList();
-  if (!hz.Any(i => crv[i].Length * ft >= MIN_HOST_MM) || hz.Sum(i => crv[i].Length) * ft < MIN_ZONE_MM) { nShort++; continue; }
+  if (!hz.Any(i => crv[i].Length * ft >= MIN_HOST_MM) || hz.Sum(i => crv[i].Length) * ft < (z.Value.Any(i => sameSizeBranch.Contains(i)) ? Math.Max(MIN_ZONE_MM, BRANCH_MIN_MM) : MIN_ZONE_MM)) { nShort++; continue; }
   eligible.Add(z.Key);
 }
 var eligibleSet = new HashSet<long>(eligible);
@@ -401,7 +418,7 @@ if (hidLinks) view.SetCategoryHidden(linkCat, true);
 
 // --- place ---
 double tSetup = secs();
-int nTagged = 0, nLeft = 0, nPairs = 0; var noSpace = new List<string>();
+int queueStacked = 0, nTagged = 0, nLeft = 0, nPairs = 0; var noSpace = new List<string>(); var skippedMain = new List<string>();
 var retry = new List<long>(); double hostMin = MIN_HOST_MM; var usedHosts = new HashSet<long>();
 Action<long, bool> place = (zr, last) => {
   var hz = zones[zr].Where(i => horiz.Contains(i) && crv[i].Length * ft >= hostMin).ToList();
@@ -411,27 +428,35 @@ Action<long, bool> place = (zr, last) => {
   var hosts = hz.OrderByDescending(i => nearTs(i).Count > 0 ? 1 : 0).ThenBy(chgDist).ThenByDescending(i => crv[i].Length).Take(4).ToList();
   if (hosts.Count == 0) { doneZones.Add(zr); return; }
   bool placed = false;
-  // retry pass: every host near its size change first (stack, then lone tag), only then anywhere along the pipe
-  foreach (var no in wide ? new[] { true, false } : new[] { false }) {
-  nearOnly = no;
+  bool main = MAIN_FROM_MM > 0 && hosts.Max(i => odMm(i)) >= MAIN_FROM_MM;
+  // retry pass, tiers { near the change only, text may cross the links, stacks (else lone tags), past the pipe ends, long shoulders }:
+  // a stack anywhere beside the pipe is cleaner than two lone tags, so all stack tiers come first; a tag far above or below
+  // a horizontal pipe (long shoulder) comes after a spot further along the branch with a short leader
+  var tiers = new List<bool[]>();
+  if (!wide) tiers.Add(new[] { false, false, true, false, false });
+  else foreach (var st in new[] { true, false }) foreach (var lg in new[] { false, true }) foreach (var nr in new[] { true, false })
+    foreach (var ov in TEXT_OVER_LINKS ? new[] { false, true } : new[] { false }) tiers.Add(new[] { nr, ov, st, false, lg });
+  if (wide && PAST_ENDS) tiers.Add(new[] { false, TEXT_OVER_LINKS, true, true, true });
+  foreach (var tier in tiers) {
+  bool no = tier[0]; nearOnly = no; overLinks = tier[1]; pastEnds = tier[3]; SHS = tier[4] ? new[] { SHOULDER_MM, SHOULDER_MM + 4, SHOULDER_MM + 8 } : new[] { SHOULDER_MM };
   bool anyNear = hosts.Any(i => nearTs(i).Count > 0);
   foreach (var host in hosts) {
     if (anyNear && (!wide || no) && nearTs(host).Count == 0) continue; // a host at the change waits for the retry rather than a far host taking the zone
     var mates = PAIRS ? partnersOf(host) : new List<long>();
     while (mates.Count > 0 && nTagged + 1 + mates.Count > MAX_TAGS) mates.RemoveAt(mates.Count - 1);
     bool grouped = false;
-    for (int m = mates.Count; m >= 1 && !grouped; m--) { // try the full stack, then smaller
+    for (int m = mates.Count; m >= 1 && !grouped && tier[2]; m--) { // try the full stack, then smaller
       var grp = new List<long> { host }; grp.AddRange(mates.Take(m));
-      if (tryGroup(grp)) { foreach (var q in grp) { doneZones.Add(find(q)); stacked.Add(q); } nTagged += grp.Count; nPairs++; grouped = true; }
+      if (tryGroup(grp)) { foreach (var q in grp) { doneZones.Add(find(q)); stacked.Add(q); } nTagged += grp.Count; queueStacked += grp.Count; nPairs++; grouped = true; }
     }
     if (grouped) { placed = true; usedHosts.Add(host); break; }
-    if ((last || mates.Count == 0) && trySingle(host)) { nTagged++; placed = true; usedHosts.Add(host); break; } // with partners: a lone tag only after the stack retry failed
+    if (!main && (wide ? !tier[2] : last || mates.Count == 0) && trySingle(host)) { stacked.Add(host); nTagged++; placed = true; usedHosts.Add(host); break; } // with partners: a lone tag only after the stack retry failed
   }
   if (placed) break;
   }
-  nearOnly = false;
+  nearOnly = false; overLinks = false; pastEnds = false;
   if (placed || last) doneZones.Add(zr);
-  if (!placed) { if (last) noSpace.Add(label(hosts[0]) + " (" + hosts[0] + ")"); else retry.Add(zr); }
+  if (!placed) { if (last) (main ? skippedMain : noSpace).Add(label(hosts[0]) + " (" + hosts[0] + ")"); else retry.Add(zr); }
 };
 foreach (var zr in eligible) {
   if (doneZones.Contains(zr)) continue;
@@ -440,7 +465,7 @@ foreach (var zr in eligible) {
 }
 if (RETRY) { // second try: every 10 % along the pipe, longer leaders, shorter host pipes
   ts = new[] { 0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8, 0.1, 0.9 }; LDS = new[] { LEADER_MM, LEADER_MM + 4, LEADER_MM + 8 };
-  SHS = new[] { SHOULDER_MM, SHOULDER_MM + 4, SHOULDER_MM + 8 }; hostMin = PARTNER_MIN_MM; wide = true;
+  hostMin = PARTNER_MIN_MM; wide = true;
   foreach (var zr in retry) {
     if (doneZones.Contains(zr)) continue;
     if (nTagged >= MAX_TAGS - 1 || secs() > TIME_LIMIT_S) { nLeft++; continue; }
@@ -448,13 +473,16 @@ if (RETRY) { // second try: every 10 % along the pipe, longer leaders, shorter h
   }
 }
 double tPlaced = secs();
+if (oldTags.Count > 0) document.Delete(oldTags); // here, while the links are hidden: with links visible it is minutes instead of seconds
 makeTags();
 if (hidLinks) view.SetCategoryHidden(linkCat, false);
 if (tpl0 != ElementId.InvalidElementId) view.ViewTemplateId = tpl0; // read nothing from the view after this: it regenerates with the links
 var sb = new System.Text.StringBuilder();
 sb.AppendLine("View: " + view.Name + " 1:" + view.Scale + " | tag: " + tagType.FamilyName);
 sb.AppendLine(linkReport);
-sb.AppendLine("Size zones: " + zones.Count + " | tags now: " + nTagged + " (" + nPairs + " stacks) | already tagged: " + nDone + " | too short: " + nShort + " | no free space: " + noSpace.Count + " | left: " + nLeft + (nLeft > 0 ? " -> run again" : ""));
+sb.AppendLine("Size zones: " + zones.Count + " | tags now: " + nTagged + " (" + nPairs + " stacks) | old tags replaced: " + oldTags.Count + " | already tagged: " + nDone + " | too short: " + nShort + " | labels over linked elements: " + nOver + " | pipes labelled twice: " + made.GroupBy(m => m.Item1).Count(x => x.Count() > 1) + " | no free space: " + noSpace.Count + " | left: " + nLeft + (nLeft > 0 ? " -> run again" : ""));
+if (skippedMain.Count > 0) sb.AppendLine("  main pipes skipped (no room for a supply/return stack): " + string.Join(", ", skippedMain));
+sb.AppendLine("  zones labelled more than once: " + made.GroupBy(m => find(m.Item1)).Count(x => x.Count() > 1) + " | lone tags: " + (nTagged - queueStacked) );
 foreach (var s in noSpace.Take(25)) sb.AppendLine("  no space: " + s);
 int dNear = 0, dFar = 0, dNone = 0; var farList = new List<string>(); // distance from each tag's leader point to its zone's nearest size change
 foreach (var mt in made.Where(m => usedHosts.Contains(m.Item1))) { var chg = zoneChg[find(mt.Item1)]; if (chg.Count == 0) { dNone++; continue; }
