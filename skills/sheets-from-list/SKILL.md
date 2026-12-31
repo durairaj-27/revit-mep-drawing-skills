@@ -124,6 +124,9 @@ Built only when the user gives no list:
 - Plan view: centred in the drawing area = title block minus `MARGIN_MM`
   around and `RIGHT_COLUMN_MM` at the right (legend / schedules / title
   text column), with `LABEL_SPACE_MM` (20) kept under it for the title.
+- View title text: the sheet name, written to the view's *Title on Sheet*
+  parameter if that is empty (`TITLE_FROM_SHEET_NAME`). Otherwise Revit
+  prints the internal view name (`SV_…`).
 - View title: Revit's default position just under the box; the title line
   is made **as long as the title text** (shrink to 1 mm, measure the
   label, set the length) – not the full view width.

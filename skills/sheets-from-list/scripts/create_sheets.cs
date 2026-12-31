@@ -18,6 +18,7 @@ string TITLEBLOCK = "";
 var SHEET_SIZES_MM = new List<double[]> { new double[] { 840, 594 }, new double[] { 1189, 841 } };
 string REFERENCE_SHEET = "";        // only for "Family : Type": sheet to copy title block settings from; "" = automatic
 string VIEW_VP_TYPE = "";           // viewport type for plan views; "" = most used for plans on existing sheets
+bool TITLE_FROM_SHEET_NAME = true;  // title under the plan = the sheet name (view parameter "Title on Sheet"); a title already filled in is kept
 string LEGEND_VP_TYPE = "";         // viewport type for legends;    "" = a type with the title off ("No Title"); none -> most used for legends
 double LEGEND_FROM_RIGHT_MM = 200;  // legend box left edge = title block right edge - this (wider legends move left to stay on the sheet)
 double LEGEND_FROM_TOP_MM = 2;      // legend box top edge  = title block top edge - this
@@ -163,6 +164,11 @@ Func<FamilyInstance, ViewSheet, List<FamilySymbol>> getSizeOrder = (tb0, sh0) =>
     }
     return order.Count > 0 ? order : sizeTypes;   // no allowed size found: smallest that fits
 };
+// "Title on Sheet" is empty on new views, and Revit then prints the internal view name (SV_...)
+Action<View, string> setTitle = (v, text) => {
+    var p = v.get_Parameter(BuiltInParameter.VIEW_DESCRIPTION);
+    if (TITLE_FROM_SHEET_NAME && p != null && !p.IsReadOnly && string.IsNullOrWhiteSpace(p.AsString())) p.Set(text);
+};
 Func<Viewport, bool> isLegendVp = v => (document.GetElement(v.ViewId) as View)?.ViewType == ViewType.Legend;
 // size of the drawing on paper: the crop region of a cropped view, so things a linked model draws past the
 // crop (grid heads, datums) don't push the sheet up a size; uncropped -> the viewport box.
@@ -206,6 +212,7 @@ if (PHASE == "position" || PHASE == "titles")
         {
             var v = document.GetElement(id) as Viewport; if (isLegendVp(v)) continue;
             if (v.LabelOffset.X < 0) { sb.AppendLine("TITLE " + s.SheetNumber + ": title was " + mm(-v.LabelOffset.X) + " mm left of the view - moved back"); v.LabelOffset = new XYZ(refX, v.LabelOffset.Y, 0); }
+            setTitle(document.GetElement(v.ViewId) as View, s.Name);
             v.LabelLineLength = ft(1); fit.Add(Tuple.Create(s, v));
         }
         document.Regenerate();
@@ -321,6 +328,7 @@ foreach (var row in SHEETS)
         if (rp.StorageType == StorageType.Integer) np.Set(rp.AsInteger()); else np.Set(rp.AsDouble());
     }
     document.Regenerate();
+    setTitle(view, name);
     var showLinks = hideLinks(view);   // nothing may read the plan's viewport after showLinks()
 
     if (PHASE == "place")
