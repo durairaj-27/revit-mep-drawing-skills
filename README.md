@@ -1,87 +1,73 @@
 # Revit MEP Drawing Skills
 
-Reusable **agent skills** for producing MEP drawings from Autodesk Revit models:
-sheets, plan views, view templates, tags, legends, title blocks, schedules and
-PDF-ready sheet sets for HVAC (ventilation, heating), plumbing and sanitary
-disciplines.
+Skills that let an AI agent set up plumbing and heating drawings in Autodesk
+Revit: it creates the plan views, puts them on sheets and tags the pipes. You
+review each step before the next one starts.
 
-Each skill follows the open [Agent Skills](https://agentskills.io) format: a
-folder with a `SKILL.md` (YAML front matter + instructions) and optional
-scripts or reference files. Any agent that understands the format can use
-them: Claude Code, Claude apps, or other SKILL.md-compatible agents.
-
-The skills drive Revit through an MCP bridge that can run **C#** against the
-Revit API inside Revit (e.g. `send_code_to_revit` with `query` / `modify`
-modes and dry run).
-
-## Skills
-
-| Skill | What it does |
-|---|---|
-| [plumbing-plan-views](skills/plumbing-plan-views/SKILL.md) | Sewage, Drainage, Domestic Water, Heating and combined VVS plan views plus a working view on every level, with templates, view types and browser folders |
-| [sheets-from-list](skills/sheets-from-list/SKILL.md) | Sheets from a user's list (text or Excel), one plan per sheet matched by name, legend top-right, title block and size from existing sheets |
-| [sheet-annotation](skills/sheet-annotation/SKILL.md) | Pipe tags `<System>-ø<OD>` once per size zone, 100–500 mm from the size change; stacked labels for parallel pipes in a fixed system order, level shoulders, no clashes, image self-check; riser, fixture and equipment (radiator, meter) tags, lined up in columns per bathroom or shaft |
-
-## Workflow
-
-Run the skills step by step, in this order:
-
-1. **Plan views**: `plumbing-plan-views` creates and crops the plans.
-2. **Sheets**: `sheets-from-list` puts the plans on sheets.
-3. **Annotation**: `sheet-annotation` tags the plans on the sheets.
-
-Check the result of each step before starting the next.
-
-## Repository layout
-
-```
-skills/
-  _template/            # copy this to start a new skill
-    SKILL.md
-  <skill-name>/
-    SKILL.md            # required: front matter + instructions
-    scripts/            # optional: Revit API C# the skill runs
-    reference/          # optional: naming rules, standards, examples
+```mermaid
+flowchart LR
+    A[Revit model] --> B[1. Plan views] --> C[2. Sheets] --> D[3. Tags] --> E[Drawings to review]
 ```
 
-## Using the skills
+## The skills
 
-### Claude Code
-Copy (or symlink) a skill folder into one of:
+| Step | Skill | What you get |
+|---|---|---|
+| 1 | [plumbing-plan-views](skills/plumbing-plan-views/SKILL.md) | Sewage, drainage, domestic water, heating and combined plans for every level, cropped and with the right view template |
+| 2 | [sheets-from-list](skills/sheets-from-list/SKILL.md) | A sheet for each line in your sheet list, with title block, plan and legend in place |
+| 3 | [sheet-annotation](skills/sheet-annotation/SKILL.md) | Pipe, riser, fixture and equipment tags, placed to avoid overlapping text |
 
-- `~/.claude/skills/<skill-name>/` – available in every project
-- `<project>/.claude/skills/<skill-name>/` – available in one project
+Run them in this order. Each skill works on what the previous one made.
+
+## What you need
+
+- **Autodesk Revit.** The skills are tested with Revit 2026.
+- **An AI agent that reads skills**, such as Claude Code. The skills use the
+  open [Agent Skills](https://agentskills.io) format.
+- **A Revit MCP server that can run C# code** in the open model, with a
+  preview (dry run) mode. It is not included here.
+- **View templates, legends, title blocks and tag families** in your model.
+  Each skill lists the names it looks for, and you can change them.
+
+## Install
+
+For Claude Code on Windows, run these in PowerShell:
 
 ```powershell
 git clone https://github.com/durairaj-27/revit-mep-drawing-skills.git
-Copy-Item -Recurse revit-mep-drawing-skills\skills\<skill-name> $HOME\.claude\skills\
+cd revit-mep-drawing-skills
+New-Item -ItemType Directory -Force $HOME\.claude\skills
+Copy-Item -Recurse -Force skills\plumbing-plan-views, skills\sheets-from-list, skills\sheet-annotation $HOME\.claude\skills\
 ```
 
-### Other agents
-Point the agent at the `skills/` folder, or paste the `SKILL.md` content into
-its instructions. Scripts are plain Revit API C# (the body of an
-`Execute` method with `document` in scope) and are not tied to one agent.
+Then start a new Claude Code session. For other agents, point them at the
+`skills/` folder.
 
-## Writing a skill
+## Use
 
-1. Copy `skills/_template` to `skills/<kebab-case-name>`.
-2. Fill in `name` and `description` in the front matter. The description is
-   what an agent uses to decide when to load the skill, so say *what* it does
-   and *when* to use it.
-3. Keep `SKILL.md` focused (under ~500 lines); move long material into
-   `reference/` and link to it.
-4. Make scripts safe to re-run: dry-run first, one transaction per change,
-   no hard-coded element IDs.
+Open a **copy** of your model in Revit, then ask in your own words:
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the rules.
+1. *"Create the plumbing plan views for all levels."*
+2. *"Create sheets from this list"*, then paste your sheet numbers and names.
+3. *"Tag the pipes on the heating plan for level 1."*
 
-## Public repository – no project data
+The agent asks for what it needs, such as your initials or the sheet list.
+It then shows you what will change before it changes the model. It saves the
+model only when you ask.
 
-This repository is **public**. Do not commit client or project data: no
-`.rvt`/`.rfa` files, model paths, project or client names, sheet lists,
-drawing numbers, people's names or internal server paths. Skills must be
-generic; put project-specific values in parameters or a local config file
-that is git-ignored.
+## Good to know
+
+- Large linked models make some steps slow. Creating sheets can take up to a
+  minute per sheet.
+- Always check the drawings yourself before you issue them.
+- Not covered yet: ventilation, valve tags, sections, 3D views and schedules.
+
+## Contributing
+
+Copy [`skills/_template`](skills/_template/SKILL.md) to start a new skill, and
+read [CONTRIBUTING.md](CONTRIBUTING.md) first. This repository is public, so
+never add Revit files, project or client names, drawing numbers or people's
+names.
 
 ## License
 
