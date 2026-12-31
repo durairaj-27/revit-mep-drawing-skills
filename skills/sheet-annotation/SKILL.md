@@ -235,7 +235,9 @@ box for tags is wrong, and Revit **centres** the text on the tag head.
 - Revit 2026, masked MEP test model, 1:100 plans:
   - heating basement with linked models: 84 pipe tags in 42 pairs, VF above
     VR, every branch tagged, one main size skipped, no text on text in the
-    image. The final rules were checked read-only: they plan the same 84 tags;
+    image. Most were placed by an earlier version, the last pairs by hand-
+    written calls; the final version was only run read-only (same sections,
+    84 tags, 2 of them unpaired);
   - domestic water basement: 39 pipe tags in 14 stacks, all BK–BV–BC,
     10 of 12 hosts within 500 mm;
   - upper-floor domestic water: 18 riser, 40 fixture and 6 meter tags lined
