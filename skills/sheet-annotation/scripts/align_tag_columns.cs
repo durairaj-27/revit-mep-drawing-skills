@@ -143,6 +143,10 @@ for (int i = 0; i < N; i++) for (int j = i + 1; j < N; j++) {
 var clusters = Enumerable.Range(0, N).GroupBy(root).Select(gp => gp.ToList()).OrderByDescending(c => c.Count).ToList();
 
 double g = GAP_MM * k, hh = TEXT_H_MM * k / 2, step = ROW_MM * k;
+// read every text before moving anything, and work with the links hidden: both save a redraw per column
+var hws = items.Select(x => halfW(x.Item1.TagText)).ToList(); var txts = items.Select(x => x.Item1.TagText).ToList();
+var linkCat = new ElementId(BuiltInCategory.OST_RvtLinks); var oldTemplate = view.ViewTemplateId; bool linksWereHidden = view.GetCategoryHidden(linkCat);
+view.ViewTemplateId = ElementId.InvalidElementId; view.SetCategoryHidden(linkCat, true);
 int nMoved = 0, nCols = 0, nClash = 0, nOnLink = 0; var notes = new List<string>();
 foreach (var cl in clusters) {
   var us = cl.ToDictionary(i => i, i => pu(items[i].Item3)); var vs = cl.ToDictionary(i => i, i => pv(items[i].Item3));
@@ -172,7 +176,7 @@ foreach (var cl in clusters) {
         var la = new[] { us[a], vs[a], elb, top - r * step }; var lb = new[] { us[b], vs[b], elb, top - (r + 1) * step };
         if (cross(la, lb)) { ord[r] = b; ord[r + 1] = a; }
       }
-      double maxHw = col.Max(i => halfW(items[i].Item1.TagText));
+      double maxHw = col.Max(i => hws[i]);
       var lead = new List<double[]>(); double cost = (el - ELBOW_MM) * FAR_COST;
       for (int r = 0; r < n; r++) { int i = ord[r]; double row = top - r * step;
         lead.Add(new[] { us[i], vs[i], elb, row }); lead.Add(new[] { elb, row, edge, row });
@@ -184,9 +188,9 @@ foreach (var cl in clusters) {
       if (cost < best) { best = cost; bRect = rect; bLead = lead; bOrd = ord.ToArray(); bEdge = edge; bElb = elb; bS = s; bTop = top; bLink = lh; }
     }
     if (bLink > 0) nOnLink++;
-    if (best >= TEXT_COST) { nClash++; notes.Add(string.Join("/", col.Select(i => items[i].Item1.TagText)) + " (tag " + items[col[0]].Item1.Id.Value + ")"); }
+    if (best >= TEXT_COST) { nClash++; notes.Add(string.Join("/", col.Select(i => txts[i])) + " (tag " + items[col[0]].Item1.Id.Value + ")"); }
     for (int r = 0; r < n; r++) {
-      int i = bOrd[r]; var t = items[i].Item1; var anc = items[i].Item3; double row = bTop - r * step; double hw = halfW(t.TagText);
+      int i = bOrd[r]; var t = items[i].Item1; var anc = items[i].Item3; double row = bTop - r * step; double hw = hws[i];
       t.LeaderEndCondition = LeaderEndCondition.Attached;
       t.TagHeadPosition = at(bEdge + bS * hw, row, anc) - U * (ATTACH_DY_MM * k);
       try { t.SetLeaderElbow(t.GetTaggedReferences().First(), at(bElb, row, anc)); } catch { }
@@ -195,6 +199,7 @@ foreach (var cl in clusters) {
     boxes.Add(bRect); segs.AddRange(bLead); nCols++;
   }
 }
+view.SetCategoryHidden(linkCat, linksWereHidden); view.ViewTemplateId = oldTemplate; // links and template back as they were
 var sb = new System.Text.StringBuilder();
 sb.AppendLine("View: " + view.Name + " 1:" + view.Scale);
 sb.AppendLine(linkReport);

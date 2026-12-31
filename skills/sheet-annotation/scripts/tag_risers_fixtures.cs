@@ -1,7 +1,7 @@
 // tag_risers_fixtures.cs - tag risers (vertical pipes) and plumbing fixtures in one plan view.
 // Run with send_code_to_revit, mode modify. More than 50 new tags need a dry run + plan first.
 // Risers: one tag per riser position and system; risers of different systems that stand close
-//   together share one stack (rows ordered so leaders do not cross): leader from the riser to an
+//   together share one stack (supply above return unless the leaders would cross): leader from the riser to an
 //   elbow, then a level shoulder into the text.
 // Fixtures: one tag per fixture with a straight leader, text to the side; the nearest free spot wins
 //   (right side and slightly up first, like a hand-drawn plan).
@@ -78,7 +78,14 @@ foreach (Grid gr in new FilteredElementCollector(document, view.Id).OfClass(type
       var ctr = ep + (ep - gc.Evaluate(0.5, true)).Normalize() * 5 * k; double rr = 5.5 * k;
       boxes.Add(new[] { pu(ctr) - rr, pv(ctr) - rr, pu(ctr) + rr, pv(ctr) + rr }); } } catch { }
 }
-var pipes = new FilteredElementCollector(document, view.Id).OfClass(typeof(Autodesk.Revit.DB.Plumbing.Pipe)).Cast<Autodesk.Revit.DB.Plumbing.Pipe>().ToList();
+// Revit can list elements of other floors for a view (seen right after an undone dry run): keep only what lies in the view range
+double zLow = double.NegativeInfinity, zTop = double.PositiveInfinity;
+try { var rg = view.GetViewRange();
+  if (document.GetElement(rg.GetLevelId(PlanViewPlane.ViewDepthPlane)) is Level lvD) zLow = lvD.ProjectElevation + rg.GetOffset(PlanViewPlane.ViewDepthPlane);
+  if (document.GetElement(rg.GetLevelId(PlanViewPlane.TopClipPlane)) is Level lvT) zTop = lvT.ProjectElevation + rg.GetOffset(PlanViewPlane.TopClipPlane); } catch { }
+Func<double, double, bool> inRange = (za, zb) => Math.Max(za, zb) > zLow - 0.01 && Math.Min(za, zb) < zTop + 0.01;
+Func<Element, bool> pipeInRange = e => { var c = (e.Location as LocationCurve)?.Curve; return c != null && inRange(c.GetEndPoint(0).Z, c.GetEndPoint(1).Z); };
+var pipes = new FilteredElementCollector(document, view.Id).OfClass(typeof(Autodesk.Revit.DB.Plumbing.Pipe)).Cast<Autodesk.Revit.DB.Plumbing.Pipe>().Where(p => pipeInRange(p)).ToList();
 var vert = new List<Autodesk.Revit.DB.Plumbing.Pipe>();
 foreach (var p in pipes) {
   var c = (p.Location as LocationCurve)?.Curve; if (c == null) continue;
@@ -115,8 +122,8 @@ Func<double[], int> linkHits = r => { var hit = new HashSet<double[]>();  // how
   for (long x = lci(r[0]); x <= lci(r[2]); x++) for (long y = lci(r[1]); y <= lci(r[3]); y++)
     if (lgrid.TryGetValue(x * 1000003 + y, out var L)) foreach (var it in L) if (!hit.Contains(it) && (it.Length == 4 ? segHit(r, it) : boxHit(r, it))) hit.Add(it);
   return hit.Count; };
+double cutZ = double.NaN;
 if (AVOID_LINKS) {
-  double cutZ = double.NaN;
   try { var vr = view.GetViewRange(); var cl = document.GetElement(vr.GetLevelId(PlanViewPlane.CutPlane)) as Level ?? view.GenLevel;
         cutZ = cl.ProjectElevation + vr.GetOffset(PlanViewPlane.CutPlane); } catch { }
   double[] crop = null;
@@ -147,14 +154,19 @@ if (AVOID_LINKS) {
   }
 }
 string linkReport = linkNames.Count == 0 ? "linked models: none visible" : "linked models: " + string.Join(", ", linkNames.Distinct()) + " (" + nLinkWalls + " walls, " + nLinkOther + " other elements as obstacles)";
-// clashes of one candidate: text on boxes/pipes/leaders + own leaders through text, symbols or across leaders (0 = free)
+if (double.IsNaN(cutZ)) try { var vr0 = view.GetViewRange(); cutZ = ((document.GetElement(vr0.GetLevelId(PlanViewPlane.CutPlane)) as Level) ?? view.GenLevel).ProjectElevation + vr0.GetOffset(PlanViewPlane.CutPlane); } catch { }
+// every redraw with large links visible is slow: template off and links hidden once, both back at the end
+var linkCat = new ElementId(BuiltInCategory.OST_RvtLinks); var oldTemplate = view.ViewTemplateId; bool linksWereHidden = view.GetCategoryHidden(linkCat);
+view.ViewTemplateId = ElementId.InvalidElementId; view.SetCategoryHidden(linkCat, true);
+// cost of one candidate: 10 per clash (text on boxes/pipes/leaders, own leaders through text, symbols or across leaders)
+// + 1 per linked wall/element under the text, so a wall is accepted before a real clash (0 = free)
 Func<double[], double, double, bool> inside = (b, x, y) => x >= b[0] - 0.5 * k && x <= b[2] + 0.5 * k && y >= b[1] - 0.5 * k && y <= b[3] + 0.5 * k;  // symbol the leader starts at
 Func<double[], List<double[]>, int> clashes = (rect, lead) =>
-  boxes.Count(b => boxHit(rect, b)) + (AVOID_PIPES ? segs.Count(s => segHit(rect, s)) : 0) + linkHits(rect)
-  + lead.Sum(s => boxes.Count(b => segHit(b, s) && !inside(b, s[0], s[1])) + segs.Count(q => cross(s, q)));
+  10 * (boxes.Count(b => boxHit(rect, b)) + (AVOID_PIPES ? segs.Count(s => segHit(rect, s)) : 0)) + linkHits(rect)
+  + 10 * lead.Sum(s => boxes.Count(b => segHit(b, s) && !inside(b, s[0], s[1])) + segs.Count(q => cross(s, q)));
 Action<double[], List<double[]>> commit = (rect, lead) => { boxes.Add(rect); texts.Add(rect); segs.AddRange(lead); };
 double g = GAP_MM * k, hh = TEXT_H_MM * k / 2, step = (TEXT_H_MM + 0.8) * k;
-int nEq = 0; int nRiser = 0, nStacks = 0, nFix = 0, nForced = 0, nLeft = 0; var forced = new List<string>();
+int nOverLink = 0; int nEq = 0; int nRiser = 0, nStacks = 0, nFix = 0, nForced = 0, nLeft = 0; var forced = new List<string>();
 // ---- risers ----
 if (riserTag != null) {
   Func<Autodesk.Revit.DB.Plumbing.Pipe, string> sysOf = p => p.get_Parameter(BuiltInParameter.RBS_DUCT_PIPE_SYSTEM_ABBREVIATION_PARAM)?.AsString() ?? "";
@@ -162,7 +174,10 @@ if (riserTag != null) {
   Func<Autodesk.Revit.DB.Plumbing.Pipe, string> label = p => sysOf(p) + "-ø" + Math.Round((p.get_Parameter(BuiltInParameter.RBS_PIPE_OUTER_DIAMETER)?.AsDouble() ?? p.Diameter) * ft);
   Func<XYZ, XYZ, double> plan = (a, b) => Math.Sqrt((a.X - b.X) * (a.X - b.X) + (a.Y - b.Y) * (a.Y - b.Y));
   var risers = new List<List<Autodesk.Revit.DB.Plumbing.Pipe>>();   // one entry per riser position + system
-  foreach (var p in vert.OrderByDescending(p => (p.Location as LocationCurve).Curve.Length)) {
+  // a riser can change size between floors: the piece this plan cuts gives the tag, then the longest
+  Func<Autodesk.Revit.DB.Plumbing.Pipe, int> cutHere = p => { var c = (p.Location as LocationCurve).Curve; double z0 = c.GetEndPoint(0).Z, z1 = c.GetEndPoint(1).Z;
+    return !double.IsNaN(cutZ) && Math.Min(z0, z1) <= cutZ && Math.Max(z0, z1) >= cutZ ? 0 : 1; };
+  foreach (var p in vert.OrderBy(cutHere).ThenByDescending(p => (p.Location as LocationCurve).Curve.Length)) {
     var grp = risers.FirstOrDefault(r => sysOf(r[0]) == sysOf(p) && plan(mid(r[0]), mid(p)) < SAME_RISER_MM / ft);
     if (grp == null) risers.Add(new List<Autodesk.Revit.DB.Plumbing.Pipe> { p }); else grp.Add(p);
   }
@@ -178,16 +193,17 @@ if (riserTag != null) {
     if (nRiser + nFix + nEq + st.Count > MAX_TAGS || secs() > TIME_LIMIT_S) { nLeft += st.Count; continue; }
     int n = st.Count; var pts = st.Select(mid).ToList(); var us = pts.Select(pu).ToList(); var vs = pts.Select(pv).ToList();
     double hw = st.Max(p => halfW(label(p))); double vMid = vs.Average();
-    // rows top-down in system order; if those leaders would cross, higher riser first
+    // rows top-down in system order (supply above return) everywhere first; another order only if that has no clash-free spot
     var orders = new[] {
       Enumerable.Range(0, n).OrderBy(j => sysOf(st[j]), StringComparer.Ordinal).ToList(),
-      Enumerable.Range(0, n).OrderByDescending(j => vs[j]).ThenBy(j => sysOf(st[j]), StringComparer.Ordinal).ToList() };
+      Enumerable.Range(0, n).OrderByDescending(j => Math.Round(vs[j] * ft)).ThenBy(j => sysOf(st[j]), StringComparer.Ordinal).ToList(),
+      Enumerable.Range(0, n).OrderByDescending(j => sysOf(st[j]), StringComparer.Ordinal).ToList() };
     int best = int.MaxValue; double[] bRect = null; List<double[]> bLead = null; double[] bRows = null; double bEu = 0, bHu = 0;
+    foreach (var order in orders)
     foreach (var el in new[] { ELBOW_MM, ELBOW_MM + 4, ELBOW_MM + 8 })
-      foreach (var shift in new[] { 0.0, 1, -1, 2, -2, 3, -3 })
-        foreach (var s in new[] { 1, -1 })
-        foreach (var order in orders) {
-          if (best == 0) break;
+      foreach (var shift in new[] { 0.0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5 }) // 4 and 5 rows away only to avoid a real clash
+        foreach (var s in new[] { 1, -1 }) {
+          if (best == 0 || (best < 10 && order != orders[0])) break;
           double outer = s > 0 ? us.Max() : us.Min(), eu = outer + s * el * k, hu = eu + s * (SHOULDER_MM * k + hw);
           double top = vMid + (n - 1) / 2.0 * step + (n == 1 ? 1.5 * k : 0) + shift * step;
           var rows = new double[n]; for (int r = 0; r < n; r++) rows[order[r]] = top - r * step;
@@ -196,11 +212,12 @@ if (riserTag != null) {
           for (int j = 0; j < n; j++) { lead.Add(new[] { us[j], vs[j], eu, rows[j] }); lead.Add(new[] { eu, rows[j], hu - s * hw, rows[j] }); }
           bool selfCross = false; for (int a = 0; a < lead.Count; a++) for (int b = a + 1; b < lead.Count; b++) if (cross(lead[a], lead[b])) selfCross = true;
           if (selfCross) continue;
-          int cl = clashes(rect, lead);
+          int cl = clashes(rect, lead) + (Math.Abs(shift) > 3 ? 5 : 0);
           if (cl < best) { best = cl; bRect = rect; bLead = lead; bRows = rows; bEu = eu; bHu = hu; }
         }
     if (bRect == null) { nLeft += n; continue; }
-    if (best > 0) { nForced++; forced.Add(string.Join("/", st.Select(label)) + " (riser " + st[0].Id.Value + ")"); }
+    if (bRect != null && linkHits(bRect) > 0) nOverLink++;
+    if (best >= 10) { nForced++; forced.Add(string.Join("/", st.Select(label)) + " (riser " + st[0].Id.Value + ")"); }
     for (int j = 0; j < n; j++) {
       var tag = IndependentTag.Create(document, riserTag.Id, view.Id, new Reference(st[j]), true, TagOrientation.Horizontal, pts[j]);
       tag.LeaderEndCondition = LeaderEndCondition.Attached;
@@ -214,15 +231,21 @@ if (riserTag != null) {
 if (fixTag != null) {
   var todo = fixtures.Where(f => !tagged.Contains(f.Id.Value) && (string.IsNullOrEmpty(FIXTURE_FAMILY_CONTAINS)
     || ((document.GetElement(f.GetTypeId()) as ElementType)?.FamilyName ?? "").Contains(FIXTURE_FAMILY_CONTAINS))).ToList();
-  foreach (var f in todo) {
-    if (nRiser + nFix + nEq + 1 > MAX_TAGS || secs() > TIME_LIMIT_S) { nLeft++; continue; }
-    var bb = f.get_BoundingBox(view); if (bb == null) continue; var cp = (bb.Min + bb.Max) / 2; double cu = pu(cp), cv = pv(cp);
+  // read every outline first, then create every tag: an outline read after a change redraws the model
+  var fixBoxes = todo.Select(f => Tuple.Create(f, f.get_BoundingBox(view))).Where(x => x.Item2 != null).ToList();
+  var fixTags = new List<Tuple<Element, BoundingBoxXYZ, IndependentTag>>();
+  foreach (var x in fixBoxes) {
+    if (nRiser + fixTags.Count + 1 > MAX_TAGS || secs() > TIME_LIMIT_S) { nLeft++; continue; }
+    var nt = IndependentTag.Create(document, fixTag.Id, view.Id, new Reference(x.Item1), true, TagOrientation.Horizontal, (x.Item2.Min + x.Item2.Max) / 2);
+    nt.LeaderEndCondition = LeaderEndCondition.Attached; fixTags.Add(Tuple.Create(x.Item1, x.Item2, nt));
+  }
+  if (fixTags.Count > 0) document.Regenerate();
+  var fixTexts = fixTags.Select(x => (string.IsNullOrEmpty(FIXTURE_TEXT_PARAM) ? null
+    : document.GetElement(x.Item1.GetTypeId())?.LookupParameter(FIXTURE_TEXT_PARAM)?.AsString() ?? x.Item1.LookupParameter(FIXTURE_TEXT_PARAM)?.AsString()) ?? x.Item3.TagText).ToList();
+  for (int fi = 0; fi < fixTags.Count; fi++) {
+    var f = fixTags[fi].Item1; var bb = fixTags[fi].Item2; var tag = fixTags[fi].Item3; string txt = fixTexts[fi];
+    var cp = (bb.Min + bb.Max) / 2; double cu = pu(cp), cv = pv(cp);
     double fu = Math.Abs(pu(bb.Max) - pu(bb.Min)) / 2;
-    var tag = IndependentTag.Create(document, fixTag.Id, view.Id, new Reference(f), true, TagOrientation.Horizontal, cp);
-    tag.LeaderEndCondition = LeaderEndCondition.Attached;
-    string txt = null;
-    if (!string.IsNullOrEmpty(FIXTURE_TEXT_PARAM)) txt = document.GetElement(f.GetTypeId())?.LookupParameter(FIXTURE_TEXT_PARAM)?.AsString() ?? f.LookupParameter(FIXTURE_TEXT_PARAM)?.AsString();
-    if (txt == null) txt = tag.TagText;
     double hw = halfW(txt);
     int best = int.MaxValue; double[] bRect = null; List<double[]> bLead = null; double bHu = 0, bRow = 0;
     foreach (var du in new[] { 5.0, 8, 12, 16, 20 })
@@ -235,22 +258,32 @@ if (fixTag != null) {
           int cl = clashes(rect, lead);
           if (cl < best) { best = cl; bRect = rect; bLead = lead; bHu = hu; bRow = row; }
         }
-    if (best > 0) { nForced++; forced.Add("'" + txt + "' (fixture " + f.Id.Value + ")"); }
+    if (bRect != null && linkHits(bRect) > 0) nOverLink++;
+    if (best >= 10) { nForced++; forced.Add("'" + txt + "' (fixture " + f.Id.Value + ")"); }
     tag.TagHeadPosition = at(bHu, bRow, cp) - U * (ATTACH_DY_MM * k);
     commit(bRect, bLead); nFix++;
   }
 }
 // ---- mechanical equipment ----
 if (eqTag != null) {
+  // make all tags first, then read their texts: reading a text right after each new tag redraws the model every time
+  var eqTags = new List<Tuple<Element, IndependentTag>>();
+  var eqBoxes = equipment.Where(x => !tagged.Contains(x.Id.Value)).ToDictionary(x => x.Id.Value, x => x.get_BoundingBox(view));
   foreach (var f in equipment.Where(x => !tagged.Contains(x.Id.Value))) {
-    if (nRiser + nFix + nEq + 1 > MAX_TAGS || secs() > TIME_LIMIT_S) { nLeft++; continue; }
-    var bb = f.get_BoundingBox(view); if (bb == null) continue; var cp = (bb.Min + bb.Max) / 2; double cu = pu(cp), cv = pv(cp);
+    var fb = eqBoxes[f.Id.Value]; if (fb == null) continue;
+    if (nRiser + nFix + eqTags.Count + 1 > MAX_TAGS || secs() > TIME_LIMIT_S) { nLeft++; continue; }
+    var nt = IndependentTag.Create(document, eqTag.Id, view.Id, new Reference(f), true, TagOrientation.Horizontal, (fb.Min + fb.Max) / 2);
+    nt.LeaderEndCondition = LeaderEndCondition.Attached; eqTags.Add(Tuple.Create(f, nt));
+  }
+  if (eqTags.Count > 0) document.Regenerate();
+  var eqTexts = eqTags.Select(x => x.Item2.TagText).ToList();
+  for (int ei = 0; ei < eqTags.Count; ei++) {
+    var f = eqTags[ei].Item1; var tag = eqTags[ei].Item2;
+    var bb = eqBoxes[f.Id.Value]; var cp = (bb.Min + bb.Max) / 2; double cu = pu(cp), cv = pv(cp);
     double fu = Math.Abs(pu(bb.Max) - pu(bb.Min)) / 2, fv = Math.Abs(pv(bb.Max) - pv(bb.Min)) / 2;
     var lp = (f.Location as LocationPoint)?.Point; double au = lp != null ? pu(lp) : cu, av = lp != null ? pv(lp) : cv; // the attached leader ends at the insertion point
-    var tag = IndependentTag.Create(document, eqTag.Id, view.Id, new Reference(f), true, TagOrientation.Horizontal, cp);
-    tag.LeaderEndCondition = LeaderEndCondition.Attached;
-    string txt = tag.TagText; double hw = halfW(txt);
-    int best = int.MaxValue; double[] bRect = null; List<double[]> bLead = null; double bHu = 0, bRow = 0;
+    string txt = eqTexts[ei]; double hw = halfW(txt);
+    int best = int.MaxValue; double[] bRect = null; List<double[]> bLead = null; double bHu = 0, bRow = 0; bool bSide = false;
     var cands = new List<Tuple<double, double, double[], int>>(); // head u, row, leader, penalty (0 = preferred side)
     foreach (var extra in new[] { 0.0, 3, 6 })
       foreach (var s in new[] { 1, -1 }) {
@@ -265,17 +298,19 @@ if (eqTag != null) {
       var rect = new[] { c.Item1 - hw - g, c.Item2 - hh - g, c.Item1 + hw + g, c.Item2 + hh + g };
       var lead = new List<double[]> { c.Item3 };
       int cl = clashes(rect, lead);
-      if (cl < best) { best = cl; bRect = rect; bLead = lead; bHu = c.Item1; bRow = c.Item2; }
+      if (cl < best) { best = cl; bRect = rect; bLead = lead; bHu = c.Item1; bRow = c.Item2; bSide = c.Item3[1] == c.Item3[3]; }
     }
-    if (best > 0) { nForced++; forced.Add("'" + txt + "' (equipment " + f.Id.Value + ")"); }
-    tag.TagHeadPosition = at(bHu, bRow, cp) - U * (ATTACH_DY_MM * k);
+    if (bRect != null && linkHits(bRect) > 0) nOverLink++;
+    if (best >= 10) { nForced++; forced.Add("'" + txt + "' (equipment " + f.Id.Value + ")"); }
+    tag.TagHeadPosition = at(bHu, bRow, cp) - U * ((bSide ? 0.05 : ATTACH_DY_MM) * k); // text beside: this keeps the leader level
     commit(bRect, bLead); nEq++;
   }
 }
+view.SetCategoryHidden(linkCat, linksWereHidden); view.ViewTemplateId = oldTemplate;
 var sb = new System.Text.StringBuilder();
 sb.AppendLine("View: " + view.Name + " 1:" + view.Scale);
 sb.AppendLine(linkReport);
-sb.AppendLine("riser tags: " + nRiser + " (" + nStacks + " stacks) | fixture tags: " + nFix + " | equipment tags: " + nEq + " | placed with a clash: " + nForced + " | left: " + nLeft + (nLeft > 0 ? " -> run again" : ""));
+sb.AppendLine("riser tags: " + nRiser + " (" + nStacks + " stacks) | fixture tags: " + nFix + " | equipment tags: " + nEq + " | text over a linked element: " + nOverLink + " | placed with a clash: " + nForced + " | left: " + nLeft + (nLeft > 0 ? " -> run again" : ""));
 foreach (var s in forced.Take(25)) sb.AppendLine("  check by eye: " + s);
 sb.AppendLine("time: " + secs().ToString("0.0") + " s");
 return sb.ToString();
