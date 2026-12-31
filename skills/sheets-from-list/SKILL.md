@@ -116,7 +116,8 @@ Built only when the user gives no list:
   overhang is reported as a NOTE, not used to pick the size. An uncropped
   view uses its viewport box.
 - Viewport types: plans get the type most used for plan views on existing
-  sheets (`VIEW_VP_TYPE`). **Legends get no view title**: a viewport type
+  sheets (`VIEW_VP_TYPE`). If no plan is on a sheet yet, there is nothing to
+  copy: list the model's viewport types and ask the user which one to use. **Legends get no view title**: a viewport type
   with the title switched off, preferring one named `No Title`
   (`LEGEND_VP_TYPE` overrides; if the model has none, the type most used
   for legends, with a warning).
@@ -135,22 +136,23 @@ Built only when the user gives no list:
 - A sheet number that already exists is skipped, never overwritten.
 
 ### Phases (`PHASE`)
-Each `document.Regenerate()` with large linked models loaded costs tens of
-seconds, so the work can be split into three phases with as few
-regenerates as possible:
+Use `all`: it makes complete sheets, `MAX_SHEETS_PER_CALL` (3) per call, and
+reports `left: N -> run again` until every sheet is made. While a sheet is
+made, the plan's template is taken off and its links are hidden; both are
+put back at the end. That keeps a sheet at about 5-15 s with large links.
 
-| `PHASE` | Does | Time with large links |
-|---|---|---|
-| `place` | makes `MAX_SHEETS_PER_CALL` (1) new sheets: title block, plan and legend viewports with their types, **no layout** | 15–55 s per sheet |
-| `position` | for every sheet in `SHEETS` that exists: sets the title block to the smallest allowed size the drawing fits (up **or down**), centres the plan, moves the legend top-right – **no regenerate** (one only if a size changed) | ~0 s; ~7 s per sheet that changes size |
-| `titles` | moves a title that sits left of its view back under it (`LABEL_OFFSET_X_MM`), sets every plan title line to 1 mm, **one** regenerate, measures each label and sets the line to its length; warns when a title is outside the title block | ~0 s (views cached); ~15 s for 4 sheets after a restart |
-| `all` | everything per sheet in one call (default) – fine without large links | |
+The other phases are for sheets that already exist, or for a model where one
+complete sheet still goes past the bridge's time limit:
 
-`place` reports `left: N -> run again` until every sheet is made, then
-`next: PHASE = "position"`; `position` ends with `next: PHASE = "titles"`.
-With large links: run `place` until `left: 0`, then `position`, then
-`titles`. A sheet that timed out was undone completely, so just run
-`place` again.
+| `PHASE` | Does |
+|---|---|
+| `place` | makes new sheets with title block, plan and legend, **no layout** |
+| `position` | for every sheet in `SHEETS` that exists: sets the title block to the smallest allowed size the drawing fits (up **or down**), centres the plan, moves the legend top-right |
+| `titles` | moves a title that sits left of its view back under it (`LABEL_OFFSET_X_MM`), fits every plan title line to its text, warns when a title is outside the title block |
+
+`position` and `titles` read the plans with their links showing. After a
+Revit restart that can take 20-60 s per sheet: give them a few sheets at a
+time.
 
 ## Steps
 
@@ -160,13 +162,11 @@ With large links: run `place` until `left: 0`, then `position`, then
    number pattern (defaults after 60 s). No list → build the default
    sheet list, show it, and **wait for the user's OK** before going on.
 3. **Fill** the INPUTS of [scripts/create_sheets.cs](scripts/create_sheets.cs).
-   Large linked models loaded → `PHASE = "place"` (see "Phases"),
-   otherwise `"all"`.
+   Keep `PHASE = "all"` (see "Phases").
 4. **Dry run** – show the user, per sheet: view, legend, sheet size, and any
    SKIP / WARN lines.
 5. **Apply** with the returned `planId`; quote the bridge's change counts.
-   With phases: repeat `place` until `left: 0`, then run `position`, then
-   `titles`.
+   Repeat until `left: 0`.
 6. **Verify** – the report gives sheet size, view box vs. drawing area, and
    legend per sheet. A view larger than the drawing area is reported, not
    moved or scaled.
@@ -191,12 +191,10 @@ With large links: run `place` until `left: 0`, then `position`, then
   `"titles"`: it moves titles left of their view back (to the offset the
   other plans on these sheets use, else `LABEL_OFFSET_X_MM`) and warns when
   a title is still outside the title block.
-- With large linked models loaded, placing a plan on a sheet regenerates it
-  with the links: 15–55 s per sheet in testing, and upper floors went past
-  the bridge's ~55 s limit (the call is undone). Use the phases: `place`
-  one sheet per call without layout, then `position` and `titles` for all
-  sheets at once. Unloading links through the bridge may fail ("open
-  transaction"), and isn't needed.
+- With large links showing, reading a new plan viewport's size takes 20-60 s,
+  so one sheet can go past the bridge's time limit. The script hides the
+  links while it works. Don't read the plan's viewport after the links are
+  shown again in the same call: that one read cost 24 s in testing.
 - Plan viewports carry their level in the **Z** of `GetBoxCenter()`. Keep
   that Z when moving them, and compare only X/Y when checking a position.
 - Don't position plans with `Viewport.GetProjectionToSheetTransform()`: in
@@ -222,7 +220,11 @@ With large links: run `place` until `left: 0`, then `position`, then
   (`TB 4x2`) and a 765 mm uncropped view → A0 option (`TB 6x3`); title
   lines fitted to the text and labels inside the sheet. Cropping to grids + 2 m
   brought the wide views from 765 to 621 mm.
-- Same model with 5 large links loaded: 16 sheets (2 disciplines × 8
+- Same model with 5 large links loaded, no plans on sheets before: 4 complete
+  sheets in one call, 3-12 s each, with links hidden while placing. Without
+  that, a single sheet took 62 s and timed out. The plan's box was 621 x 193
+  mm with links hidden and with links shown.
+- Before links were hidden, same model with 5 large links loaded: 16 sheets (2 disciplines × 8
   levels) from a confirmed default list – `place` one per call (15–55 s
   each), `position` and `titles` for all 16 in about 0 s each; legends
   with `No Title`. All 16 plans are 615 mm wide (crop) and sit on A1; the
