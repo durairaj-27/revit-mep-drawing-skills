@@ -219,7 +219,17 @@ bool overLinks = false; int nOver = 0; // overLinks: text may cross linked eleme
 Func<double[], bool> free = r => !boxes.Any(b => boxHit(r, b)) && (!AVOID_PIPES || !segs.Any(s => segHit(r, s))) && (overLinks || linkHits(r) == 0);
 var leads = new List<double[]>(); // leaders are horizontal or vertical: a thin box around one finds the others that cross it
 Func<double[], double[]> thin = s => new[] { Math.Min(s[0], s[2]) - 1e-3, Math.Min(s[1], s[3]) - 1e-3, Math.Max(s[0], s[2]) + 1e-3, Math.Max(s[1], s[3]) + 1e-3 };
-Func<List<double[]>, bool> leadersFree = L => L.All(s => !texts.Any(b => segHit(b, s)) && !leads.Any(o => segHit(thin(s), o)));
+bool alongOk = false; // last resort only: better a leader along a pipe than a missing tag
+var pipeSegs = segs.ToList(); // the pipes only: segs also collects the leaders
+// a leader that runs along a pipe (closer than 0.8 paper mm, for more than 1 paper mm) cannot be told from it
+Func<double[], double[], bool> runsAlong = (l, q) => {
+  double lx = l[2] - l[0], ly = l[3] - l[1], ll = Math.Sqrt(lx * lx + ly * ly), qx = q[2] - q[0], qy = q[3] - q[1], ql = Math.Sqrt(qx * qx + qy * qy);
+  if (ll < 1e-6 || ql < 1e-6) return false; lx /= ll; ly /= ll;
+  if (Math.Abs(lx * qy - ly * qx) / ql > 0.1) return false;
+  if (Math.Abs((q[0] - l[0]) * ly - (q[1] - l[1]) * lx) > 0.8 * k) return false;
+  double q0 = (q[0] - l[0]) * lx + (q[1] - l[1]) * ly, q1 = (q[2] - l[0]) * lx + (q[3] - l[1]) * ly;
+  return Math.Min(ll, Math.Max(q0, q1)) - Math.Max(0, Math.Min(q0, q1)) > 1.0 * k; };
+Func<List<double[]>, bool> leadersFree = L => L.All(s => !texts.Any(b => segHit(b, s)) && !leads.Any(o => segHit(thin(s), o)) && (alongOk || !pipeSegs.Any(q => runsAlong(s, q))));
 
 // --- helpers to create tags ---
 Func<double, double, XYZ, XYZ> at = (u, v, refp) => refp + R * (u - pu(refp)) + U * (v - pv(refp)); // (u,v) at refp's height
@@ -370,6 +380,9 @@ Func<List<long>, bool, bool> tryGroupAt = (grp, strictOrder) => {
         double textStart = cu + su * (1.2 * (n - 1) + 1.5) * k, hu = textStart + su * hw;
         var rows = new double[n]; var lu = new double[n];
         for (int r = 0; r < n; r++) { rows[order[r]] = near + sv * r * step; lu[order[r]] = cu + su * 1.2 * (n - 1 - r) * k; }
+        // every leader must start on its own pipe piece: past the end Revit pulls it slanted to the pipe end
+        if (!alongOk && Enumerable.Range(0, n).Any(j => { double a0 = pu(crv[grp[j]].GetEndPoint(0)), a1 = pu(crv[grp[j]].GetEndPoint(1));
+          return lu[j] < Math.Min(a0, a1) + 0.05 || lu[j] > Math.Max(a0, a1) - 0.05; })) continue;
         var rect = new[] { hu - hw - g, Math.Min(near, near + sv * (n - 1) * step) - hh - g, hu + hw + g, Math.Max(near, near + sv * (n - 1) * step) + hh + g };
         var lead = new List<double[]>();
         for (int j = 0; j < n; j++) { lead.Add(new[] { lu[j], vs[j], lu[j], rows[j] }); lead.Add(new[] { lu[j], rows[j], textStart, rows[j] }); }
@@ -444,6 +457,8 @@ Action<long, bool> place = (zr, last) => {
   else foreach (var st in new[] { true, false }) foreach (var lg in new[] { false, true }) foreach (var nr in new[] { true, false })
     foreach (var ov in TEXT_OVER_LINKS ? new[] { false, true } : new[] { false }) tiers.Add(new[] { nr, ov, st, false, lg });
   if (wide && PAST_ENDS) tiers.Add(new[] { false, TEXT_OVER_LINKS, true, true, true });
+  foreach (var along in wide ? new[] { false, true } : new[] { false }) {
+  alongOk = along;
   foreach (var tier in tiers) {
   bool no = tier[0]; nearOnly = no; overLinks = tier[1]; pastEnds = tier[3]; SHS = tier[4] ? new[] { SHOULDER_MM, SHOULDER_MM + 4, SHOULDER_MM + 8 } : new[] { SHOULDER_MM };
   bool anyNear = hosts.Any(i => nearTs(i).Count > 0);
@@ -461,7 +476,9 @@ Action<long, bool> place = (zr, last) => {
   }
   if (placed) break;
   }
-  nearOnly = false; overLinks = false; pastEnds = false;
+  if (placed) break;
+  }
+  nearOnly = false; overLinks = false; pastEnds = false; alongOk = false;
   if (placed || last) doneZones.Add(zr);
   if (!placed) { if (last) (main ? skippedMain : noSpace).Add(label(hosts[0]) + " (" + hosts[0] + ")"); else retry.Add(zr); }
 };

@@ -79,6 +79,12 @@ Show the defaults in one message. Use them if there is no answer within
 - **Pipes running across**: rows above or below. The leader of the row nearest
   the pipes is the one nearest the text, so leaders never cross whatever the
   order of the pipes.
+- **Leaders stay readable**: a leader does not run along a pipe (it cannot be
+  told from it), and each leader starts on the pipe piece it names, not past
+  its end (Revit then pulls it slanted). Both rules give way only when the
+  section would otherwise get no tag, so check those spots on the image.
+- **Repeated labels**: a stack can repeat the label of a section that is
+  already tagged elsewhere, to name every pipe beside the new one.
 - **Free space**: no text on other text, tags, equipment, fixtures,
   accessories, risers, grid bubbles or pipes; no leader through text or
   across another leader. If a
@@ -216,6 +222,10 @@ box for tags is wrong, and Revit **centres** the text on the tag head.
   The tagging scripts therefore take the view template off and hides the links
   while they work, and put both back at the end. Do the same in any small
   extra edit, and switch the links only once per call.
+- The first call on a plan with links visible costs about 20 s extra, so
+  handle **one plan per call**: two plans in one call passed the time limit.
+- Reading an element's outline in a view right after a change also redraws.
+  Read all outlines first, then create or move the tags.
 - Do not copy tags to save time: the bridge can refuse it, because copying
   also deletes helper elements that were not in the approved plan.
 - Revit can list pipes of other floors for a plan view, seen right after a
@@ -247,17 +257,28 @@ box for tags is wrong, and Revit **centres** the text on the tag head.
   - heating basement with linked models: 84 pipe tags in 42 pairs, VF above
     VR, every branch tagged, one main size skipped, no text on text in the
     image. Most were placed by an earlier version, the last pairs by hand-
-    written calls; the final version was only run read-only (same sections,
-    84 tags, 2 of them unpaired);
-  - domestic water basement: 39 pipe tags in 14 stacks, all BK–BV–BC,
-    10 of 12 hosts within 500 mm;
+    written calls; the final rules were only calculated read-only (same
+    sections, 84 tags, 2 of them unpaired);
+  - domestic water basement with linked models: 38 pipe tags placed by the
+    script in 3 s. The image showed leaders on top of pipes and slanted
+    leaders, which led to the leader rules above. Their layout was calculated
+    read-only and 17 tags were moved and 5 added to match by a hand-written
+    call: 43 tags, straight leaders, no text on text, all stacks BK–BV–BC.
+    Two short pieces have no tag (no free space);
   - upper-floor domestic water: 18 riser, 40 fixture and 6 meter tags lined
-    up in 18 columns over 9 clusters;
+    up in 18 columns over 9 clusters. A later run with linked models placed 40
+    fixture and 6 meter tags (3 of the meters in a second call, because the
+    first ran out of time; the script now reads all outlines first) and
+    lined them up in 18 columns, no text on text;
   - heating: 39 radiator tags, centred with straight leaders;
   - upper-floor heating with linked models: 72 riser tags in 36 pairs and 36
     radiator tags in 2 to 9 s. One overlap in the first image led to the
     wider search; 4 tags were then moved, no text on text. 7 pairs have
-    return above supply. The fixture part of the script was not run again.
+    return above supply.
+  - after the last changes the scripts were compiled against the Revit API;
+    `align_tag_columns.cs` ran for real in its final form. The final
+    `tag_pipes.cs` has not placed tags in a model yet, and the final fixture
+    and meter part of `tag_risers_fixtures.cs` only ran as a dry run.
 - Same model with an architecture model linked (walls, doors,
   windows, stairs, plus nested bathroom and kitchen pods; 317 walls and 94
   other elements in the upper-floor view):
