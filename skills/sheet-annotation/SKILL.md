@@ -202,7 +202,10 @@ box for tags is wrong, and Revit **centres** the text on the tag head.
   Measure a tag's text in pixels against two gridlines whose distance you
   know.
 - `ATTACH_DY_MM`: Revit attaches the leader slightly above the tag head; the
-  head is set this much lower so shoulders are level (0.51 mm in testing).
+  head is set this much lower so shoulders are level (0.51 mm in testing for
+  the pipe tag). It differs per tag family: `ATTACH_DY_FIXTURE_MM` is the
+  value for fixture and equipment tags (0 in testing). Zoom in on one tag of
+  each family: a shoulder that slopes beside the text means a wrong value.
 - `EQUIP_DX_MM`: how far left of the leader point the equipment tag head
   must sit for a vertical leader. Read it from one tag placed by hand with a
   straight leader (−0.19 mm in testing).
@@ -263,22 +266,25 @@ box for tags is wrong, and Revit **centres** the text on the tag head.
     script in 3 s. The image showed leaders on top of pipes and slanted
     leaders, which led to the leader rules above. Their layout was calculated
     read-only and 17 tags were moved and 5 added to match by a hand-written
-    call: 43 tags, straight leaders, no text on text, all stacks BK–BV–BC.
-    Two short pieces have no tag (no free space);
+    call. The final script then replaced all of them in one step (2 s): 40
+    tags in 15 stacks, straight leaders, no text on text, all stacks
+    BK–BV–BC. Three short pieces have no tag (no free space);
   - upper-floor domestic water: 18 riser, 40 fixture and 6 meter tags lined
     up in 18 columns over 9 clusters. A later run with linked models placed 40
     fixture and 6 meter tags (3 of the meters in a second call, because the
     first ran out of time; the script now reads all outlines first) and
-    lined them up in 18 columns, no text on text;
+    lined them up in 18 columns, no text on text. Their shoulders sloped
+    0.5 mm because the pipe tag's offset was used; a hand-written call
+    levelled all 46;
   - heating: 39 radiator tags, centred with straight leaders;
   - upper-floor heating with linked models: 72 riser tags in 36 pairs and 36
     radiator tags in 2 to 9 s. One overlap in the first image led to the
     wider search; 4 tags were then moved, no text on text. 7 pairs have
     return above supply.
   - after the last changes the scripts were compiled against the Revit API;
-    `align_tag_columns.cs` ran for real in its final form. The final
-    `tag_pipes.cs` has not placed tags in a model yet, and the final fixture
-    and meter part of `tag_risers_fixtures.cs` only ran as a dry run.
+    `tag_pipes.cs` ran for real in its final form. The fixture and meter part
+    of `tag_risers_fixtures.cs` only ran as a dry run, and the per-family
+    offset in the scripts was not run after it was added.
 - Same model with an architecture model linked (walls, doors,
   windows, stairs, plus nested bathroom and kitchen pods; 317 walls and 94
   other elements in the upper-floor view):

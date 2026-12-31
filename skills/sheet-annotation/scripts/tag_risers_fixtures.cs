@@ -25,6 +25,7 @@ double ELBOW_MM = 4;          // riser leader: elbow distance out from the outer
 double SHOULDER_MM = 3;       // level shoulder from elbow to text (paper mm)
 double TEXT_SCALE = 1.0;      // text width factor (1.0 = 2.5 mm text in Arial-like fonts)
 double TEXT_H_MM = 3.4; double GAP_MM = 1.0; double ATTACH_DY_MM = 0.51;
+double ATTACH_DY_FIXTURE_MM = 0; // fixture and equipment tags: Revit attaches their leader level with the tag head (0.51 is for the pipe tag)
 bool AVOID_PIPES = true; int MAX_TAGS = 200; double TIME_LIMIT_S = 35;
 bool AVOID_LINKS = true;   // keep tag text off linked walls, columns, doors, windows, stairs (architecture/structure links)
 BuiltInCategory[] LINK_CATEGORIES = { BuiltInCategory.OST_Walls, BuiltInCategory.OST_Columns, BuiltInCategory.OST_StructuralColumns,
@@ -260,7 +261,7 @@ if (fixTag != null) {
         }
     if (bRect != null && linkHits(bRect) > 0) nOverLink++;
     if (best >= 10) { nForced++; forced.Add("'" + txt + "' (fixture " + f.Id.Value + ")"); }
-    tag.TagHeadPosition = at(bHu, bRow, cp) - U * (ATTACH_DY_MM * k);
+    tag.TagHeadPosition = at(bHu, bRow, cp) - U * (ATTACH_DY_FIXTURE_MM * k);
     commit(bRect, bLead); nFix++;
   }
 }
