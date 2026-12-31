@@ -28,7 +28,7 @@ bool AVOID_PIPES = true;   // keep tag text off other pipes
 bool AVOID_LINKS = true;   // keep tag text off linked walls, columns, doors, windows, stairs (architecture/structure links)
 BuiltInCategory[] LINK_CATEGORIES = { BuiltInCategory.OST_Walls, BuiltInCategory.OST_Columns, BuiltInCategory.OST_StructuralColumns,
   BuiltInCategory.OST_Doors, BuiltInCategory.OST_Windows, BuiltInCategory.OST_Stairs }; // linked categories that are obstacles
-int MAX_TAGS = 44;         // per call: each tag costs ~0.4 s, the bridge stops at 60 s and >50 changes need a plan. Re-run until "left: 0".
+int MAX_TAGS = 44;         // per call: >50 changes need a plan (dry run first, then e.g. 200). Re-run until "left: 0".
 double TIME_LIMIT_S = 35;  // per call: stop placing after this many seconds (re-run continues where it stopped)
 // ==================
 var t0 = DateTime.Now; Func<double> secs = () => (DateTime.Now - t0).TotalSeconds; // Stopwatch reads 0 inside the bridge
@@ -201,12 +201,24 @@ Func<List<double[]>, bool> leadersFree = L => L.All(s => !texts.Any(b => segHit(
 // --- helpers to create tags ---
 Func<double, double, XYZ, XYZ> at = (u, v, refp) => refp + R * (u - pu(refp)) + U * (v - pv(refp)); // (u,v) at refp's height
 var made = new List<Tuple<long, XYZ>>(); // (pipe, leader point) of every tag made - for the distance report
-Action<long, XYZ, XYZ, XYZ> mk = (id, on, head, elbow) => {
-  made.Add(Tuple.Create(id, on));
-  var tag = IndependentTag.Create(document, tagType.Id, view.Id, new Reference(byId[id]), true, TagOrientation.Horizontal, on);
-  tag.LeaderEndCondition = LeaderEndCondition.Attached;
-  tag.TagHeadPosition = head - U * (ATTACH_DY_MM * k);
-  if (elbow != null) { try { tag.SetLeaderElbow(tag.GetTaggedReferences().First(), elbow); } catch { } }
+var queue = new List<Tuple<long, XYZ, XYZ, XYZ>>(); // tags to make: pipe, leader point, text position, elbow
+Action<long, XYZ, XYZ, XYZ> mk = (id, on, head, elbow) => { made.Add(Tuple.Create(id, on)); queue.Add(Tuple.Create(id, on, head, elbow)); };
+// Every IndependentTag.Create regenerates the model (~2 s with large links loaded), a copy of many tags only once.
+// So: create one tag, copy it (1, 2, 4, 8 ...), then point each copy at its own pipe and move it. Those steps are free.
+Action makeTags = () => {
+  if (queue.Count == 0) return;
+  var q0 = queue[0];
+  var first = IndependentTag.Create(document, tagType.Id, view.Id, new Reference(byId[q0.Item1]), true, TagOrientation.Horizontal, q0.Item2);
+  first.LeaderEndCondition = LeaderEndCondition.Attached;
+  var ids = new List<ElementId> { first.Id };
+  while (ids.Count < queue.Count)
+    ids.AddRange(ElementTransformUtils.CopyElements(view, ids.Take(queue.Count - ids.Count).ToList(), view, Transform.Identity, new CopyPasteOptions()));
+  for (int i = 0; i < queue.Count; i++) {
+    var tag = (IndependentTag)document.GetElement(ids[i]); var q = queue[i];
+    if (q.Item1 != q0.Item1) { var old = tag.GetTaggedReferences().ToList(); tag.AddReferences(new List<Reference> { new Reference(byId[q.Item1]) }); tag.RemoveReferences(old); }
+    tag.TagHeadPosition = q.Item3 - U * (ATTACH_DY_MM * k);
+    if (q.Item4 != null) { try { tag.SetLeaderElbow(tag.GetTaggedReferences().First(), q.Item4); } catch { } }
+  }
 };
 Action<double[], List<double[]>> commit = (rect, lead) => { boxes.Add(rect); texts.Add(rect); segs.AddRange(lead); };
 double g = GAP_MM * k, hh = TEXT_H_MM * k / 2, step = (TEXT_H_MM + 0.8) * k;
@@ -380,6 +392,13 @@ Func<long, List<long>> partnersOf = host => { // nearest parallel pipe per other
   return best.Keys.OrderBy(x => bd[x]).Take(MAX_STACK - 1).Select(x => best[x]).ToList();
 };
 
+// --- hide the links while tagging: with large links showing, every regeneration costs ~20 s ---
+// The walls etc. to avoid were read above. The template is taken off meanwhile (it controls the links); both are put back at the end.
+var linkCat = new ElementId(BuiltInCategory.OST_RvtLinks); var tpl0 = view.ViewTemplateId;
+if (tpl0 != ElementId.InvalidElementId) view.ViewTemplateId = ElementId.InvalidElementId;
+bool hidLinks = view.CanCategoryBeHidden(linkCat) && !view.GetCategoryHidden(linkCat);
+if (hidLinks) view.SetCategoryHidden(linkCat, true);
+
 // --- place ---
 double tSetup = secs();
 int nTagged = 0, nLeft = 0, nPairs = 0; var noSpace = new List<string>();
@@ -428,6 +447,10 @@ if (RETRY) { // second try: every 10 % along the pipe, longer leaders, shorter h
     place(zr, true);
   }
 }
+double tPlaced = secs();
+makeTags();
+if (hidLinks) view.SetCategoryHidden(linkCat, false);
+if (tpl0 != ElementId.InvalidElementId) view.ViewTemplateId = tpl0; // read nothing from the view after this: it regenerates with the links
 var sb = new System.Text.StringBuilder();
 sb.AppendLine("View: " + view.Name + " 1:" + view.Scale + " | tag: " + tagType.FamilyName);
 sb.AppendLine(linkReport);
@@ -437,5 +460,5 @@ int dNear = 0, dFar = 0, dNone = 0; var farList = new List<string>(); // distanc
 foreach (var mt in made.Where(m => usedHosts.Contains(m.Item1))) { var chg = zoneChg[find(mt.Item1)]; if (chg.Count == 0) { dNone++; continue; }
   double dmm = chg.Min(q => plan(q, mt.Item2)) * ft; if (dmm <= 520) dNear++; else { dFar++; farList.Add(label(mt.Item1) + " " + Math.Round(dmm) + " mm"); } }
 sb.AppendLine("host tag distance from its size change: 100-500 mm: " + dNear + " | further: " + dFar + (farList.Count > 0 ? " (" + string.Join(", ", farList.Take(15)) + ")" : "") + " | zone has no size change: " + dNone);
-sb.AppendLine("time: setup " + tSetup.ToString("0.0") + " s, total " + secs().ToString("0.0") + " s");
+sb.AppendLine("time: setup " + tSetup.ToString("0.0") + " s, positions found at " + tPlaced.ToString("0.0") + " s, total " + secs().ToString("0.0") + " s");
 return sb.ToString();
