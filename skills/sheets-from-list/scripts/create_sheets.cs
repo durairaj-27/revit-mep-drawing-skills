@@ -25,14 +25,15 @@ double RIGHT_COLUMN_MM = 205;       // width kept free at the right for legend /
 double MARGIN_MM = 10;              // margin around the drawing area
 double LABEL_SPACE_MM = 20;         // room kept under the view for its title label
 double LABEL_OFFSET_X_MM = 3;       // title offset Revit gives a new plan viewport; used to move back a title left of its view
-// With large linked models, putting a plan on a sheet regenerates it with the links (17-45 s per sheet in testing),
-// so one call that does everything goes past the bridge's time limit. Then run the phases one after another:
-//   "place"    - create the sheets and put the plan + legend on them, no layout; MAX_SHEETS_PER_CALL per call, re-run until "left: 0"
+// "all" is the normal choice. The plan's links are hidden while its sheet is made, then shown again (about 10 s per
+// sheet with large links); MAX_SHEETS_PER_CALL sheets per call, re-run until "left: 0".
+// The other phases lay out sheets again later, or split the work if one sheet still goes past the time limit:
+//   "place"    - create the sheets and put the plan + legend on them, no layout; re-run until "left: 0"
 //   "position" - pick the title block size, centre the plan, legend top-right (every sheet of SHEETS that exists)
 //   "titles"   - fit the view title lines to the text, all sheets of SHEETS in one call
-//   "all"      - everything per sheet in one call (models without big links)
+//   "all"      - everything per sheet in one call
 string PHASE = "all";
-int MAX_SHEETS_PER_CALL = 1;
+int MAX_SHEETS_PER_CALL = 3;
 // ===========================================
 
 // discipline keywords (EN / DA / NO) -> discipline code. Longest keywords are tested first.
@@ -122,11 +123,23 @@ if (LEGEND_VP_TYPE == "")
     if (noTitle != null) legendVpType = noTitle.Id;
     else sb.AppendLine("WARN no viewport type with the title off - legends use the most used legend type");
 }
+if (viewVpType == null) sb.AppendLine("WARN no plan on a sheet yet to copy the view title type from - Revit's default is used; ask the user which viewport type to use (VIEW_VP_TYPE)");
 sb.AppendLine("viewports: plan=" + (viewVpType != null ? document.GetElement(viewVpType).Name : "default") + " | legend=" + (legendVpType != null ? document.GetElement(legendVpType).Name : "default"));
 
 Func<string, View> discTemplate = code => code == "ALL"
     ? templates.FirstOrDefault(t => t.Name == "SV_Plan_VVS")
     : templates.FirstOrDefault(t => t.ViewType == ViewType.FloorPlan && t.Name.StartsWith("SV_" + code + "_Plan_"));
+
+// Hide the links in a plan while it is placed and measured: with large links every size read takes 20-60 s.
+// The template is taken off meanwhile (it controls the links' visibility). Returns the action that puts all back.
+var linkCat = new ElementId(BuiltInCategory.OST_RvtLinks);
+Func<View, Action> hideLinks = v => {
+    var t0 = v.ViewTemplateId;
+    if (t0 != ElementId.InvalidElementId) v.ViewTemplateId = ElementId.InvalidElementId;
+    bool hide = v.CanCategoryBeHidden(linkCat) && !v.GetCategoryHidden(linkCat);
+    if (hide) v.SetCategoryHidden(linkCat, true);
+    return () => { if (hide) v.SetCategoryHidden(linkCat, false); if (t0 != ElementId.InvalidElementId) v.ViewTemplateId = t0; };
+};
 
 int made = 0, skipped = 0, existed = 0;
 List<FamilySymbol> sizeOrder = null;   // allowed title block sizes, worked out on the first sheet
@@ -247,7 +260,7 @@ if (PHASE == "position" || PHASE == "titles")
 int toPlace = SHEETS.Count(r => !sheets.Any(s => s.SheetNumber == r[0].Trim()));
 foreach (var row in SHEETS)
 {
-    if (PHASE == "place" && made >= MAX_SHEETS_PER_CALL) break;
+    if (made >= MAX_SHEETS_PER_CALL) break;
     string sNum = row[0].Trim(), name = row[1].Trim(), viewName = row.Length > 2 ? row[2].Trim() : "", legendName = row.Length > 3 ? row[3].Trim() : "";
     string tag = sNum + " " + name + ": ";
     if (sheets.Any(s => s.SheetNumber == sNum)) { if (PHASE != "place") sb.AppendLine("SKIP " + tag + "sheet number already exists"); skipped++; existed++; continue; }
@@ -308,12 +321,14 @@ foreach (var row in SHEETS)
         if (rp.StorageType == StorageType.Integer) np.Set(rp.AsInteger()); else np.Set(rp.AsDouble());
     }
     document.Regenerate();
+    var showLinks = hideLinks(view);   // nothing may read the plan's viewport after showLinks()
 
     if (PHASE == "place")
     {   // plan + legend on the sheet, no layout: "position" and "titles" follow
         var pvp = Viewport.Create(document, sheet.Id, view.Id, XYZ.Zero);
         if (viewVpType != null) pvp.ChangeTypeId(viewVpType);
         if (legend != null) { var plv = Viewport.Create(document, sheet.Id, legend.Id, XYZ.Zero); if (legendVpType != null) plv.ChangeTypeId(legendVpType); }
+        showLinks();
         placedViewIds.Add(view.Id.Value); made++;
         sb.AppendLine("PLACED " + tag + "view " + view.Name + (legend != null ? " | legend " + legend.Name : ""));
         continue;
@@ -361,10 +376,11 @@ foreach (var row in SHEETS)
         document.Regenerate();
         res += " | legend " + legend.Name + placeLegend(lv, bb);
     }
+    showLinks();
     placedViewIds.Add(view.Id.Value);
     sb.AppendLine(res); made++;
 }
 int leftToPlace = toPlace - made - (skipped - existed);   // sheets with a problem (SKIP lines) are not "left"
 if (PHASE == "place") sb.AppendLine("sheets placed=" + made + " | skipped=" + (skipped - existed) + " | left: " + leftToPlace + (leftToPlace > 0 ? " -> run again" : " -> next: PHASE = \"position\""));
-else sb.AppendLine("sheets made=" + made + " | skipped=" + skipped);
+else sb.AppendLine("sheets made=" + made + " | skipped=" + skipped + " | left: " + leftToPlace + (leftToPlace > 0 ? " -> run again" : ""));
 return sb.ToString();
