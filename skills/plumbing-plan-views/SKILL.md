@@ -28,9 +28,9 @@ on sheets.
 ## Ask the user (only these three)
 
 1. **Initials** for the working views, e.g. `ABC` → `WV_<level>_ABC`.
-   Always ask; don't shorten the Revit username into initials yourself
-   (usernames often contain machine or ID suffixes). It is only the
-   no-answer fallback, used as-is.
+   **Required, no default**: ask whoever is running the skill, every time,
+   and wait for their answer. Never fill them in from the Revit username,
+   an earlier run, existing `WV_` views or an example.
 2. **View-name language**: English (default), Danish or Norwegian.
 3. **View scale**: 1:100 (default), or e.g. 1:50 / 1:200. Applied to every
    new view. If a view template controls View Scale, the template's scale
@@ -38,15 +38,15 @@ on sheets.
 
 Do **not** ask about levels: every real building level is used (see Levels).
 
-### No answer within 60 seconds → use the defaults
+### No answer within 60 seconds → defaults for language and scale only
 
-Ask all three questions in one message and show each default. If the user
+Ask all three questions in one message and show the defaults. If the user
 gives no answer within **60 seconds** (where the client supports a timeout),
-or answers "default", continue with:
+or answers "default":
 
 | Input | Default |
 |---|---|
-| Initials | the Revit username, used as-is – flag it in the report so the user can rename the working views |
+| Initials | **none – stop and wait.** "Default" doesn't answer this one: ask again for the initials. Create nothing until you have them |
 | Language | English |
 | Scale | 1:100 |
 
@@ -89,8 +89,8 @@ Say in the report which values were defaults.
    and view types it found, the combined template, working-view template
    candidates, folder parameters, and plumbing views that already exist.
    If a discipline template is missing, ask the user which template to use.
-3. **Ask** initials, language and scale (default 1:100); after 60 s
-   without an answer, use the defaults above.
+3. **Ask** initials, language and scale (default 1:100). Wait for the
+   initials; for the other two, use the defaults after 60 s.
 4. **Plan** – fill in the INPUTS block of
    [scripts/create_views.cs](scripts/create_views.cs) and run it with
    `dryRun: true`. Show the user the plan: levels × views, template, type,
@@ -165,9 +165,14 @@ Re-running after levels are added creates only the missing views.
 
 - `View.Duplicate()` fails on view templates – copy them with
   `ElementTransformUtils.CopyElements`.
-- Large models can push a run past the bridge's time limit (~60 s); dry
-  runs that create many views are the slowest, because the preview has to
-  roll them back. A timed-out call may still finish: check the instance
+- Setting `CropBox` on a new view is slow with large links loaded (3–8 s per
+  view), whatever the order of the calls. The script therefore crops one
+  view per level with the links category hidden (~1 s), shows the links
+  again, copies that view for the other disciplines, and applies types and
+  templates last. Keep that order: copying after a template is applied
+  would carry its settings over to the next discipline.
+- Very large models can still push a run past the bridge's time limit
+  (~60 s). A timed-out call may still finish: check the instance
   status and read back the result before running anything again; never
   blindly repeat it. If a full dry run keeps timing out, preview one level
   (`SKIP_LEVELS` = all others), then apply level by level.
@@ -181,6 +186,9 @@ Re-running after levels are added creates only the missing views.
 - Revit 2026, masked MEP test model: 8 levels × 6 views, 43 created, 5
   existing skipped, Drainage view type created, combined template with 19
   extra filters switched on.
+- Same model with 5 large links loaded, from scratch: all 48 views (8 levels
+  × 6) previewed and created in one call each, within the time limit.
+  Before the crop change the same preview took 129 s and timed out.
 - Same model, 19 host grids and two links with 19 grids each: the linked-grid
   filter left 19 host grids and 0 linked grids in the views; the heating
   viewports went from 643 to 621 mm wide (same as the other disciplines).
