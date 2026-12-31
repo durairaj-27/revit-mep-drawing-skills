@@ -18,6 +18,7 @@ double TEXT_COST = 100;       // cost when the text lands on other text or symbo
 double SHOULDER_MM = 3;       // paper mm: level shoulder from elbow to text
 double ROW_MM = 4.2;          // paper mm: row pitch (text height + gap)
 double TEXT_SCALE = 1.0; double TEXT_H_MM = 3.4; double GAP_MM = 1.0; double ATTACH_DY_MM = 0.51;
+double ATTACH_DY_FIXTURE_MM = 0; // fixture and equipment tags: Revit attaches their leader level with the tag head (0.51 is for the pipe tag)
 double RISER_MIN_MM = 100;    // a pipe is a riser if it is mostly vertical and at least this long
 bool AVOID_LINKS = true;   // keep tag text off linked walls, columns, doors, windows, stairs (architecture/structure links)
 BuiltInCategory[] LINK_CATEGORIES = { BuiltInCategory.OST_Walls, BuiltInCategory.OST_Columns, BuiltInCategory.OST_StructuralColumns,
@@ -192,7 +193,7 @@ foreach (var cl in clusters) {
     for (int r = 0; r < n; r++) {
       int i = bOrd[r]; var t = items[i].Item1; var anc = items[i].Item3; double row = bTop - r * step; double hw = hws[i];
       t.LeaderEndCondition = LeaderEndCondition.Attached;
-      t.TagHeadPosition = at(bEdge + bS * hw, row, anc) - U * (ATTACH_DY_MM * k);
+      t.TagHeadPosition = at(bEdge + bS * hw, row, anc) - U * ((items[i].Item2 is Autodesk.Revit.DB.Plumbing.Pipe ? ATTACH_DY_MM : ATTACH_DY_FIXTURE_MM) * k);
       try { t.SetLeaderElbow(t.GetTaggedReferences().First(), at(bElb, row, anc)); } catch { }
       nMoved++;
     }

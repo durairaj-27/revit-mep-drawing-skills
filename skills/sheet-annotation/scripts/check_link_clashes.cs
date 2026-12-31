@@ -8,6 +8,7 @@
 string VIEW_NAME = "";        // plan view ("" = active view)
 bool DELETE_PIPE_TAGS = false; // true = delete clashing pipe tags (+ their stack) for re-tagging
 double TEXT_SCALE = 1.0; double TEXT_H_MM = 3.4; double ATTACH_DY_MM = 0.51;
+double ATTACH_DY_FIXTURE_MM = 0; // fixture and equipment tags: Revit attaches their leader level with the tag head (0.51 is for the pipe tag)
 double RISER_MIN_MM = 100;    // a pipe is a riser if it is mostly vertical and at least this long
 bool AVOID_LINKS = true;
 BuiltInCategory[] LINK_CATEGORIES = { BuiltInCategory.OST_Walls, BuiltInCategory.OST_Columns, BuiltInCategory.OST_StructuralColumns,
@@ -80,7 +81,7 @@ if (linkNames.Count == 0) return "View: " + view.Name + "\n" + linkReport + " - 
 // ---- every tag's text box, and what it tags ----
 var tags = new List<Tuple<IndependentTag, double[], string>>(); // tag, text box, kind: pipe / riser-fixture-equipment / other
 foreach (var t in new FilteredElementCollector(document, view.Id).OfClass(typeof(IndependentTag)).Cast<IndependentTag>()) {
-  var h = t.TagHeadPosition + U * (ATTACH_DY_MM * k); double ew = halfW(t.TagText), eh = TEXT_H_MM * k / 2;
+  var h = t.TagHeadPosition + U * ((t.Category.Id.Value == (long)BuiltInCategory.OST_PipeTags ? ATTACH_DY_MM : ATTACH_DY_FIXTURE_MM) * k); double ew = halfW(t.TagText), eh = TEXT_H_MM * k / 2;
   var box = new[] { pu(h) - ew, pv(h) - eh, pu(h) + ew, pv(h) + eh };
   var ids = t.GetTaggedLocalElementIds(); var el = ids.Count == 1 ? document.GetElement(ids.First()) : null; string kind = "other";
   if (el is Autodesk.Revit.DB.Plumbing.Pipe p && (p.Location as LocationCurve)?.Curve is Curve c) {
