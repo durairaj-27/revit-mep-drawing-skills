@@ -3,7 +3,7 @@
 // Body of an Execute method with `document` in scope (the bridge wraps it in one transaction); returns a string.
 
 // ===== INPUTS (fill in before running) =====
-string INITIALS = "ABC";                 // ASK the user; no answer in 60 s -> the Revit username (document.Application.Username)
+string INITIALS = "ABC";                 // REQUIRED: ask whoever runs the skill and wait; no default, never the Revit username
 string LANGUAGE = "EN";                  // EN | DA | NO - ASK the user
 int SCALE = 100;                         // 1:SCALE - ASK the user, default 1:100
 string[] SKIP_LEVEL_PREFIXES = { "WORK", "REF", "TEMP" };
@@ -147,59 +147,76 @@ Func<string, Level, View, bool> exists = (name, lvl, t) => plans.Any(p => p.Name
     || (t != null && p.GenLevel != null && p.GenLevel.Id == lvl.Id && p.ViewTemplateId == t.Id));
 var report = new List<ViewPlan>();
 int created = 0, skipped = 0;
-foreach (var l in levels)
+
+// ---- crop extents: the building (drops elevation markers / far annotation) ----
+double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
+string cropSource = "grids";
+if (CROP)
 {
-    var skippedHere = new List<string>();
-    foreach (var k in new[] { "50", "52", "53", "56", "ALL" })
-    {
-        string name = "SV_" + l.Name + "_" + L[k];
-        if (exists(name, l, tpl[k])) { skipped++; skippedHere.Add(L[k]); continue; }
-        var v = ViewPlan.Create(document, vft[k].Id, l.Id);
-        v.Name = name; v.ViewTemplateId = tpl[k].Id; applyScale(v); report.Add(v); created++;
-    }
-    string wn = "WV_" + l.Name + "_" + INITIALS.ToUpper();
-    if (plans.Any(p => p.Name == wn)) { skipped++; skippedHere.Add("WV"); }
-    else
-    {
-        var w = ViewPlan.Create(document, workVft.Id, l.Id);
-        w.Name = wn; w.ViewTemplateId = workTpl.Id; applyScale(w); report.Add(w); created++;
-    }
-    // a view is skipped when its name exists or the level already has a view with that discipline template
-    if (skippedHere.Count > 0) sb.AppendLine("SKIP on " + l.Name + " (already exists): " + string.Join(", ", skippedHere));
-}
-// ---- crop new views to the building (drops elevation markers / far annotation) ----
-if (CROP && report.Count > 0)
-{
-    double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
     Action<XYZ> grow = p => { minX = Math.Min(minX, p.X); minY = Math.Min(minY, p.Y); maxX = Math.Max(maxX, p.X); maxY = Math.Max(maxY, p.Y); };
-    string source = "grids";
     foreach (Grid g in new FilteredElementCollector(document).OfClass(typeof(Grid))) { grow(g.Curve.GetEndPoint(0)); grow(g.Curve.GetEndPoint(1)); }
     if (minX == double.MaxValue)
     {
-        source = "model elements";
+        cropSource = "model elements";
         var cats = new List<BuiltInCategory> { BuiltInCategory.OST_PipeCurves, BuiltInCategory.OST_DuctCurves, BuiltInCategory.OST_MechanicalEquipment,
             BuiltInCategory.OST_PlumbingFixtures, BuiltInCategory.OST_Walls };
         foreach (var e in new FilteredElementCollector(document).WherePasses(new ElementMulticategoryFilter(cats)).WhereElementIsNotElementType())
         { var b = e.get_BoundingBox(null); if (b != null) { grow(b.Min); grow(b.Max); } }
     }
-    if (minX == double.MaxValue) sb.AppendLine("WARN no grids or model elements yet - views left uncropped; run crop_views.cs later");
-    else
+}
+bool canCrop = CROP && minX != double.MaxValue;
+if (canCrop) { double m = UnitUtils.ConvertToInternalUnits(CROP_MARGIN_MM, UnitTypeId.Millimeters); minX -= m; minY -= m; maxX += m; maxY += m; }
+
+// Setting CropBox makes Revit work through every visible link (3-8 s per view with large links). So: crop one view
+// per level with links hidden, copy it for the other views, and only then set names, types and templates.
+var linkCat = new ElementId(BuiltInCategory.OST_RvtLinks);
+Action<ViewPlan> crop = v =>
+{
+    bool hide = v.CanCategoryBeHidden(linkCat) && !v.GetCategoryHidden(linkCat);
+    if (hide) v.SetCategoryHidden(linkCat, true);
+    var cb = v.CropBox; var tr = cb.Transform; var inv = tr.Inverse;
+    var pts = new[] { new XYZ(minX, minY, 0), new XYZ(maxX, minY, 0), new XYZ(minX, maxY, 0), new XYZ(maxX, maxY, 0) }.Select(p => inv.OfPoint(p)).ToList();
+    v.CropBox = new BoundingBoxXYZ { Transform = tr,
+        Min = new XYZ(pts.Min(p => p.X), pts.Min(p => p.Y), cb.Min.Z), Max = new XYZ(pts.Max(p => p.X), pts.Max(p => p.Y), cb.Max.Z) };
+    v.CropBoxActive = true; v.CropBoxVisible = false;
+    var ac = v.get_Parameter(BuiltInParameter.VIEWER_ANNOTATION_CROP_ACTIVE);
+    if (ac != null && !ac.IsReadOnly) ac.Set(1);
+    if (hide) v.SetCategoryHidden(linkCat, false);
+};
+
+foreach (var l in levels)
+{
+    var skippedHere = new List<string>();
+    var todo = new List<Tuple<string, ElementId, ElementId>>();   // name, view type, template
+    foreach (var k in new[] { "50", "52", "53", "56", "ALL" })
     {
-        double m = UnitUtils.ConvertToInternalUnits(CROP_MARGIN_MM, UnitTypeId.Millimeters);
-        minX -= m; minY -= m; maxX += m; maxY += m;
-        foreach (var v in report)
-        {
-            var cb = v.CropBox; var tr = cb.Transform; var inv = tr.Inverse;
-            var pts = new[] { new XYZ(minX, minY, 0), new XYZ(maxX, minY, 0), new XYZ(minX, maxY, 0), new XYZ(maxX, maxY, 0) }.Select(p => inv.OfPoint(p)).ToList();
-            v.CropBox = new BoundingBoxXYZ { Transform = tr,
-                Min = new XYZ(pts.Min(p => p.X), pts.Min(p => p.Y), cb.Min.Z), Max = new XYZ(pts.Max(p => p.X), pts.Max(p => p.Y), cb.Max.Z) };
-            v.CropBoxActive = true; v.CropBoxVisible = false;
-            var ac = v.get_Parameter(BuiltInParameter.VIEWER_ANNOTATION_CROP_ACTIVE);
-            if (ac != null && !ac.IsReadOnly) ac.Set(1);
-        }
-        sb.AppendLine("cropped " + report.Count + " new view(s) to " + source + " + " + CROP_MARGIN_MM + " mm");
+        string name = "SV_" + l.Name + "_" + L[k];
+        if (exists(name, l, tpl[k])) { skipped++; skippedHere.Add(L[k]); continue; }
+        todo.Add(Tuple.Create(name, vft[k].Id, tpl[k].Id));
+    }
+    string wn = "WV_" + l.Name + "_" + INITIALS.ToUpper();
+    if (plans.Any(p => p.Name == wn)) { skipped++; skippedHere.Add("WV"); }
+    else todo.Add(Tuple.Create(wn, workVft.Id, workTpl.Id));
+    // a view is skipped when its name exists or the level already has a view with that discipline template
+    if (skippedHere.Count > 0) sb.AppendLine("SKIP on " + l.Name + " (already exists): " + string.Join(", ", skippedHere));
+    if (todo.Count == 0) continue;
+
+    var first = ViewPlan.Create(document, todo[0].Item2, l.Id);
+    first.ViewTemplateId = ElementId.InvalidElementId;
+    if (canCrop) crop(first);
+    // copy before any template is applied, so no settings leak from one discipline to another
+    var made = new List<ViewPlan> { first };
+    for (int i = 1; i < todo.Count; i++) made.Add((ViewPlan)document.GetElement(first.Duplicate(ViewDuplicateOption.Duplicate)));
+    for (int i = 0; i < todo.Count; i++)
+    {
+        var v = made[i];
+        if (v.GetTypeId() != todo[i].Item2) v.ChangeTypeId(todo[i].Item2);
+        v.Name = todo[i].Item1; v.ViewTemplateId = todo[i].Item3; applyScale(v); report.Add(v); created++;
     }
 }
+if (CROP && report.Count > 0)
+    sb.AppendLine(canCrop ? "cropped " + report.Count + " new view(s) to " + cropSource + " + " + CROP_MARGIN_MM + " mm"
+        : "WARN no grids or model elements yet - views left uncropped; run crop_views.cs later");
 document.Regenerate();
 
 // ---- verify (read back from the model) ----
