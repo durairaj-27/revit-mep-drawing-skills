@@ -21,7 +21,7 @@ description: One or two sentences on what this skill does for Revit MEP drawings
 4. **Verify** – re-query and report counts; capture the view if possible.
 
 ## Scripts
-- `scripts/example.py` – what it does, its inputs, and whether it modifies the model.
+- `scripts/example.cs` – what it does, its inputs, and whether it modifies the model.
 
 ## Notes and pitfalls
 - Revit version differences, API gotchas, things that commonly fail.

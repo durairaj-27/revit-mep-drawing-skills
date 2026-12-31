@@ -10,9 +10,9 @@ folder with a `SKILL.md` (YAML front matter + instructions) and optional
 scripts or reference files. Any agent that understands the format can use
 them: Claude Code, Claude apps, or other SKILL.md-compatible agents.
 
-The skills drive Revit through a Revit automation bridge such as the
-**pyRevit MCP server** (`run_query` / `run_modify`) or any tool that can run
-Revit API Python (IronPython / CPython) inside Revit.
+The skills drive Revit through an MCP bridge that can run **C#** against the
+Revit API inside Revit (e.g. `send_code_to_revit` with `query` / `modify`
+modes and dry run).
 
 ## Skills
 
@@ -40,7 +40,7 @@ skills/
     SKILL.md
   <skill-name>/
     SKILL.md            # required: front matter + instructions
-    scripts/            # optional: Revit API Python the skill runs
+    scripts/            # optional: Revit API C# the skill runs
     reference/          # optional: naming rules, standards, examples
 ```
 
@@ -59,8 +59,8 @@ Copy-Item -Recurse revit-mep-drawing-skills\skills\<skill-name> $HOME\.claude\sk
 
 ### Other agents
 Point the agent at the `skills/` folder, or paste the `SKILL.md` content into
-its instructions. Scripts are plain Revit API Python and are not tied to one
-agent.
+its instructions. Scripts are plain Revit API C# (the body of an
+`Execute` method with `document` in scope) and are not tied to one agent.
 
 ## Writing a skill
 
