@@ -3,7 +3,7 @@
 // Body of an Execute method with `document` in scope (the bridge wraps it in one transaction); returns a string.
 
 // ===== INPUTS (fill in before running) =====
-string INITIALS = "ABC";                 // REQUIRED: ask whoever runs the skill and wait; no default, never the Revit username
+string INITIALS = "";                    // REQUIRED: ask whoever runs the skill and wait; no default, never the Revit username
 string LANGUAGE = "EN";                  // EN | DA | NO - ASK the user
 int SCALE = 100;                         // 1:SCALE - ASK the user, default 1:100
 string[] SKIP_LEVEL_PREFIXES = { "WORK", "REF", "TEMP" };
@@ -29,7 +29,7 @@ var labels = new Dictionary<string, Dictionary<string, string>> {
     { "NO", new Dictionary<string, string> { { "50", "Avløp" }, { "52", "Overvann" }, { "53", "Tappevann" }, { "56", "Varme" }, { "ALL", "VVS" } } },
 };
 if (!labels.ContainsKey(LANGUAGE.ToUpper())) return "STOP: LANGUAGE must be EN, DA or NO.";
-if (string.IsNullOrWhiteSpace(INITIALS) || INITIALS == "ABC") return "STOP: ask the user for their initials and set INITIALS.";
+if (string.IsNullOrWhiteSpace(INITIALS)) return "STOP: ask the user for their initials and set INITIALS.";
 if (SCALE < 1 || SCALE > 24000) return "STOP: SCALE must be the 1:N denominator, e.g. 100 for 1:100.";
 var L = labels[LANGUAGE.ToUpper()];
 int scaleLocked = 0;
